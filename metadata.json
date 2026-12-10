@@ -1,0 +1,6 @@
+{
+  "name": "Tendencia Shop",
+  "description": "Tienda online para dropshipping con catálogo en tendencia, carrito, pedidos por WhatsApp y panel de administración Shopify-style con métricas, ventas, gastos y descuentos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,230 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidStoreConfig(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.whatsapp is string && data.whatsapp.size() >= 5 && data.whatsapp.size() <= 25 &&
+             data.promo is string && data.promo.size() <= 180 &&
+             data.envios is string && data.envios.size() <= 300 &&
+             data.pagos is string && data.pagos.size() <= 300 &&
+             data.cambios is string && data.cambios.size() <= 300 &&
+             data.freeShipOver is int && data.freeShipOver >= 0 &&
+             data.shipFlat is int && data.shipFlat >= 0 &&
+             data.lowStock is int && data.lowStock >= 0 &&
+             data.instagram is string && data.instagram.size() <= 60 &&
+             data.tiktok is string && data.tiktok.size() <= 60 &&
+             data.adminPin is string && data.adminPin.size() >= 4 && data.adminPin.size() <= 12;
+    }
+
+    function isValidProduct(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.price is int && data.price >= 0 &&
+             data.cost is int && data.cost >= 0 &&
+             data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
+             (!('imageUri' in data) || (data.imageUri is string && data.imageUri.size() <= 2000)) &&
+             (!('drawableKey' in data) || (data.drawableKey is string && data.drawableKey.size() <= 60)) &&
+             (!('stock' in data) || (data.stock is int && data.stock >= 0)) &&
+             (!('oldPrice' in data) || (data.oldPrice is int && data.oldPrice >= 0));
+    }
+
+    function isValidSale(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.date is string && data.date.size() == 10 &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 140 &&
+             data.qty is int && data.qty >= 1 &&
+             data.total is int && data.total >= 0 &&
+             data.cost is int && data.cost >= 0 &&
+             data.customer is string && data.customer.size() <= 120 &&
+             data.tracking is string && data.tracking.size() <= 40 &&
+             data.status in ['pendiente', 'enviado', 'entregado', 'cancelado'];
+    }
+
+    function isValidExpense(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.date is string && data.date.size() == 10 &&
+             data.concept is string && data.concept.size() >= 1 && data.concept.size() <= 140 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.amount is int && data.amount >= 0;
+    }
+
+    function isValidDiscount(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.code is string && data.code.size() >= 2 && data.code.size() <= 30 &&
+             data.discountType in ['percent', 'fixed'] &&
+             data.value is int && data.value >= 0 &&
+             data.minAmount is int && data.minAmount >= 0 &&
+             data.active is bool;
+    }
+
+    function isValidReview(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 60 &&
+             data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+             data.comment is string && data.comment.size() >= 4 && data.comment.size() <= 500 &&
+             data.date is string && data.date.size() == 10 &&
+             data.verifiedPurchase is bool;
+    }
+
+    match /users/{userId}/storeConfig/{configId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(configId);
+      allow create: if isOwner(userId) &&
+                       isValidId(configId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll(['userId', 'name', 'whatsapp', 'promo', 'envios', 'pagos', 'cambios', 'freeShipOver', 'shipFlat', 'lowStock', 'instagram', 'tiktok', 'adminPin', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'whatsapp', 'promo', 'envios', 'pagos', 'cambios', 'freeShipOver', 'shipFlat', 'lowStock', 'instagram', 'tiktok', 'adminPin', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidStoreConfig(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(configId) &&
+                       isValidStoreConfig(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'whatsapp', 'promo', 'envios', 'pagos', 'cambios', 'freeShipOver', 'shipFlat', 'lowStock', 'instagram', 'tiktok', 'adminPin', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(configId);
+    }
+
+    match /users/{userId}/products/{productId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(productId);
+      allow create: if isOwner(userId) &&
+                       isValidId(productId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll(['userId', 'name', 'category', 'description', 'price', 'cost', 'emoji', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'category', 'description', 'price', 'cost', 'emoji', 'imageUri', 'drawableKey', 'stock', 'oldPrice', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidProduct(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(productId) &&
+                       isValidProduct(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'price', 'cost', 'emoji', 'imageUri', 'drawableKey', 'stock', 'oldPrice', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(productId);
+    }
+
+    match /users/{userId}/sales/{saleId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(saleId);
+      allow create: if isOwner(userId) &&
+                       isValidId(saleId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll(['userId', 'date', 'productName', 'qty', 'total', 'cost', 'customer', 'tracking', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'date', 'productName', 'qty', 'total', 'cost', 'customer', 'tracking', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidSale(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(saleId) &&
+                       isValidSale(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['date', 'productName', 'qty', 'total', 'cost', 'customer', 'tracking', 'status', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(saleId);
+    }
+
+    match /users/{userId}/expenses/{expenseId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(expenseId);
+      allow create: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll(['userId', 'date', 'concept', 'category', 'amount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'date', 'concept', 'category', 'amount', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidExpense(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       isValidExpense(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['date', 'concept', 'category', 'amount', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(expenseId);
+    }
+
+    match /users/{userId}/discounts/{discountId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(discountId);
+      allow create: if isOwner(userId) &&
+                       isValidId(discountId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll(['userId', 'code', 'discountType', 'value', 'minAmount', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'code', 'discountType', 'value', 'minAmount', 'active', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidDiscount(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(discountId) &&
+                       isValidDiscount(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['code', 'discountType', 'value', 'minAmount', 'active', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(discountId);
+    }
+
+    match /users/{userId}/reviews/{reviewId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(reviewId);
+      allow create: if isOwner(userId) &&
+                       isValidId(reviewId) &&
+                       incoming().userId == userId &&
+                       incoming().keys().hasAll(['userId', 'productId', 'authorName', 'rating', 'comment', 'date', 'verifiedPurchase', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'productId', 'authorName', 'rating', 'comment', 'date', 'verifiedPurchase', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidReview(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(reviewId) &&
+                       isValidReview(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().productId == existing().productId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'rating', 'comment', 'date', 'verifiedPurchase', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(reviewId);
+    }
+  }
+}

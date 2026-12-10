@@ -1,0 +1,210 @@
+{
+  "entities": {
+    "StoreConfig": {
+      "title": "StoreConfig",
+      "description": "Merchant storefront configuration, WhatsApp number, shipping rules, and admin PIN.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Store display name." },
+        "whatsapp": { "type": "string", "description": "WhatsApp phone digits with country code." },
+        "promo": { "type": "string", "description": "Top announcement banner message." },
+        "envios": { "type": "string", "description": "Shipping policy copy." },
+        "pagos": { "type": "string", "description": "Payment policy copy." },
+        "cambios": { "type": "string", "description": "Returns and support policy copy." },
+        "freeShipOver": { "type": "integer", "description": "Order subtotal threshold for free shipping (0 = disabled)." },
+        "shipFlat": { "type": "integer", "description": "Flat shipping rate." },
+        "lowStock": { "type": "integer", "description": "Low-stock alert threshold in units." },
+        "instagram": { "type": "string", "description": "Instagram handle." },
+        "tiktok": { "type": "string", "description": "TikTok handle." },
+        "adminPin": { "type": "string", "description": "Merchant admin PIN (4-12 digits)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "name",
+        "whatsapp",
+        "promo",
+        "envios",
+        "pagos",
+        "cambios",
+        "freeShipOver",
+        "shipFlat",
+        "lowStock",
+        "instagram",
+        "tiktok",
+        "adminPin",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Catalog product with selling price, supplier cost, optional stock and discount comparison price.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Product title." },
+        "category": { "type": "string", "description": "Product category." },
+        "description": { "type": "string", "description": "Product description." },
+        "price": { "type": "integer", "description": "Selling price in COP." },
+        "cost": { "type": "integer", "description": "Supplier unit cost in COP." },
+        "emoji": { "type": "string", "description": "Fallback emoji icon." },
+        "imageUri": { "type": "string", "description": "Optional local or remote photo URI." },
+        "drawableKey": { "type": "string", "description": "Optional bundled studio drawable identifier." },
+        "stock": { "type": "integer", "description": "Optional available units (absent = unlimited)." },
+        "oldPrice": { "type": "integer", "description": "Optional compare-at price for discount badge." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "name",
+        "category",
+        "description",
+        "price",
+        "cost",
+        "emoji",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "Recorded customer order or manual sale in merchant ledger.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "date": { "type": "string", "description": "ISO date string YYYY-MM-DD." },
+        "productName": { "type": "string", "description": "Sold product summary." },
+        "qty": { "type": "integer", "description": "Total units sold." },
+        "total": { "type": "integer", "description": "Total revenue amount." },
+        "cost": { "type": "integer", "description": "Total supplier cost." },
+        "customer": { "type": "string", "description": "Customer name." },
+        "tracking": { "type": "string", "description": "Order tracking code (e.g. TS-A7B2C)." },
+        "status": {
+          "type": "string",
+          "enum": ["pendiente", "enviado", "entregado", "cancelado"],
+          "description": "Fulfillment status."
+        },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "date",
+        "productName",
+        "qty",
+        "total",
+        "cost",
+        "customer",
+        "tracking",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Business operating expense (ads, shipping, tools, returns, other).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "date": { "type": "string", "description": "ISO date string YYYY-MM-DD." },
+        "concept": { "type": "string", "description": "Expense description." },
+        "category": { "type": "string", "description": "Expense category." },
+        "amount": { "type": "integer", "description": "Expense amount." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "date",
+        "concept",
+        "category",
+        "amount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Discount": {
+      "title": "Discount",
+      "description": "Promotional coupon code for checkout.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "code": { "type": "string", "description": "Uppercase promo code." },
+        "discountType": { "type": "string", "enum": ["percent", "fixed"], "description": "Percentage or fixed COP amount." },
+        "value": { "type": "integer", "description": "Discount magnitude." },
+        "minAmount": { "type": "integer", "description": "Minimum subtotal required." },
+        "active": { "type": "boolean", "description": "Whether the coupon is active." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "code",
+        "discountType",
+        "value",
+        "minAmount",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProductReview": {
+      "title": "ProductReview",
+      "description": "Customer star rating (1-5) and text review for a catalog product.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "productId": { "type": "string", "description": "Referenced catalog product ID." },
+        "authorName": { "type": "string", "description": "Reviewer display name." },
+        "rating": { "type": "integer", "description": "Star rating from 1 to 5." },
+        "comment": { "type": "string", "description": "Customer review text." },
+        "date": { "type": "string", "description": "ISO date string YYYY-MM-DD." },
+        "verifiedPurchase": { "type": "boolean", "description": "Whether the reviewer has a verified order." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "productId",
+        "authorName",
+        "rating",
+        "comment",
+        "date",
+        "verifiedPurchase",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/storeConfig/{configId}": {
+      "schema": { "$ref": "#/entities/StoreConfig" },
+      "description": "Merchant store configuration document scoped to owner userId."
+    },
+    "/users/{userId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/Product" },
+      "description": "Merchant product catalog items scoped to owner userId."
+    },
+    "/users/{userId}/sales/{saleId}": {
+      "schema": { "$ref": "#/entities/Sale" },
+      "description": "Merchant sales ledger scoped to owner userId."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/Expense" },
+      "description": "Merchant expense ledger scoped to owner userId."
+    },
+    "/users/{userId}/discounts/{discountId}": {
+      "schema": { "$ref": "#/entities/Discount" },
+      "description": "Merchant discount codes scoped to owner userId."
+    },
+    "/users/{userId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Customer product ratings and reviews scoped to owner userId."
+    }
+  }
+}

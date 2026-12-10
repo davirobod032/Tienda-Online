@@ -1,0 +1,189 @@
+package com.example.util
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.example.data.model.CartItem
+import com.example.data.model.Expense
+import com.example.data.model.Product
+import com.example.data.model.Sale
+import java.io.File
+import java.io.FileOutputStream
+import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+
+private val copFormat: NumberFormat by lazy {
+    NumberFormat.getNumberInstance(Locale.forLanguageTag("es-CO")).apply {
+        maximumFractionDigits = 0
+    }
+}
+
+fun formatCop(amount: Long): String = "$${copFormat.format(amount)}"
+
+fun todayIsoDate(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+fun generateOrderCode(): String {
+    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    val suffix = (1..5).map { chars.random() }.joinToString("")
+    return "TS-$suffix"
+}
+
+fun openWhatsAppMessage(context: Context, phoneDigits: String, message: String) {
+    val cleanPhone = phoneDigits.filter { it.isDigit() }
+    val uri = Uri.parse("https://wa.me/$cleanPhone?text=${Uri.encode(message)}")
+    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        // Handled gracefully when no WhatsApp/browser app is available on device
+    }
+}
+
+fun openExternalUrl(context: Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        // Handled gracefully when no browser app is available
+    }
+}
+
+fun shareProduct(context: Context, product: Product) {
+    val text = buildString {
+        append("Mira este producto en Tendencia Shop: ")
+        append(product.name)
+        append(" — ")
+        append(formatCop(product.price))
+        if (product.description.isNotBlank()) {
+            append("\n")
+            append(product.description)
+        }
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, product.name)
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    context.startActivity(Intent.createChooser(intent, "Compartir producto"))
+}
+
+fun buildWhatsAppOrderMessage(
+    code: String,
+    customerName: String,
+    customerPhone: String,
+    address: String,
+    notes: String,
+    items: List<CartItem>,
+    subtotal: Long,
+    discountAmount: Long,
+    discountCode: String?,
+    shipping: Long,
+    total: Long
+): String = buildString {
+    appendLine("*Nuevo pedido — $code*")
+    appendLine()
+    appendLine("*Cliente:* $customerName")
+    appendLine("*Tel:* $customerPhone")
+    if (address.isNotBlank()) appendLine("*Dirección:* $address")
+    if (notes.isNotBlank()) appendLine("*Notas:* $notes")
+    appendLine()
+    appendLine("*Productos:*")
+    items.forEach { item ->
+        appendLine("• ${item.quantity} x ${item.product.name} — ${formatCop(item.lineSubtotal)}")
+    }
+    appendLine()
+    appendLine("Subtotal: ${formatCop(subtotal)}")
+    if (discountAmount > 0L) {
+        val codeSuffix = if (!discountCode.isNullOrBlank()) " ($discountCode)" else ""
+        appendLine("Descuento$codeSuffix: -${formatCop(discountAmount)}")
+    }
+    appendLine("Envío: ${if (shipping > 0L) formatCop(shipping) else "Gratis / Por confirmar"}")
+    appendLine("*Total: ${formatCop(total)}*")
+    appendLine()
+    append("Código de seguimiento: *$code*")
+}
+
+fun shareSalesCsv(context: Context, sales: List<Sale>) {
+    val rows = buildString {
+        appendLine("Fecha,Codigo,Producto,Cantidad,Cliente,Total,Costo,Utilidad,Estado")
+        sales.forEach { s ->
+            appendLine(
+                listOf(
+                    s.date,
+                    s.tracking,
+                    s.productName,
+                    s.qty.toString(),
+                    s.customer,
+                    s.total.toString(),
+                    s.cost.toString(),
+                    s.profit.toString(),
+                    s.status
+                ).joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" }
+            )
+        }
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/csv"
+        putExtra(Intent.EXTRA_SUBJECT, "ventas_tendencia_shop.csv")
+        putExtra(Intent.EXTRA_TEXT, rows)
+    }
+    context.startActivity(Intent.createChooser(intent, "Exportar ventas CSV"))
+}
+
+fun shareExpensesCsv(context: Context, expenses: List<Expense>) {
+    val rows = buildString {
+        appendLine("Fecha,Concepto,Categoria,Monto")
+        expenses.forEach { e ->
+            appendLine(
+                listOf(
+                    e.date,
+                    e.concept,
+                    e.category,
+                    e.amount.toString()
+                ).joinToString(",") { "\"${it.replace("\"", "\"\"")}\"" }
+            )
+        }
+    }
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "text/csv"
+        putExtra(Intent.EXTRA_SUBJECT, "gastos_tendencia_shop.csv")
+        putExtra(Intent.EXTRA_TEXT, rows)
+    }
+    context.startActivity(Intent.createChooser(intent, "Exportar gastos CSV"))
+}
+
+fun saveResizedProductImage(context: Context, sourceUri: Uri): String? {
+    return try {
+        val input = context.contentResolver.openInputStream(sourceUri) ?: return null
+        val original = input.use { BitmapFactory.decodeStream(it) } ?: return null
+        val maxSide = max(original.width, original.height).coerceAtLeast(1)
+        val scale = min(1f, 800f / maxSide.toFloat())
+        val targetW = (original.width * scale).toInt().coerceAtLeast(1)
+        val targetH = (original.height * scale).toInt().coerceAtLeast(1)
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(original, targetW, targetH, true)
+        } else {
+            original
+        }
+        val dir = File(context.filesDir, "product_images").apply { mkdirs() }
+        val outFile = File(dir, "prod_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 84, fos)
+        }
+        if (scaled !== original) scaled.recycle()
+        original.recycle()
+        Uri.fromFile(outFile).toString()
+    } catch (_: Exception) {
+        null
+    }
+}

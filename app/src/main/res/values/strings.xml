@@ -1,0 +1,14 @@
+<resources>
+    <string name="app_name">Tendencia Shop</string>
+    <string name="nav_store">Tienda</string>
+    <string name="nav_favorites">Favoritos</string>
+    <string name="nav_track">Rastrear</string>
+    <string name="nav_admin">Admin</string>
+    <string name="search_hint">Buscar productos en tendencia…</string>
+    <string name="cart_title">Tu pedido</string>
+    <string name="cart_empty_title">Tu carrito está vacío</string>
+    <string name="cart_empty_subtitle">Explora el catálogo y agrega tus productos favoritos.</string>
+    <string name="order_whatsapp">Pedir por WhatsApp</string>
+    <string name="admin_gate_title">Panel de control</string>
+    <string name="admin_pin_hint">PIN de propietario (2398)</string>
+</resources>

@@ -1,0 +1,741 @@
+package com.example.data.remote
+
+import android.content.Context
+import com.example.R
+import com.example.data.model.CartItem
+import com.example.data.model.DefaultCatalogSeed
+import com.example.data.model.Discount
+import com.example.data.model.DiscountType
+import com.example.data.model.Expense
+import com.example.data.model.Product
+import com.example.data.model.ProductReview
+import com.example.data.model.Sale
+import com.example.data.model.SaleStatus
+import com.example.data.model.StoreConfig
+import com.example.util.todayIsoDate
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class MerchantRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("El usuario debe iniciar sesión con Google para acceder a Firestore.")
+
+    private fun userRoot(uid: String) = db.collection("users").document(uid)
+
+    fun observeStoreConfig(userId: String): Flow<StoreConfig> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
+        val path = "users/$uid/storeConfig/main"
+        emitAll(
+            userRoot(uid).collection("storeConfig").document("main")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObject(StoreConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?: DefaultCatalogSeed.defaultStoreConfig.copy(userId = uid)
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.GET, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeProducts(userId: String): Flow<List<Product>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
+        val path = "users/$uid/products"
+        emitAll(
+            userRoot(uid).collection("products")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(Product::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeSales(userId: String): Flow<List<Sale>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
+        val path = "users/$uid/sales"
+        emitAll(
+            userRoot(uid).collection("sales")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(Sale::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.date }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeExpenses(userId: String): Flow<List<Expense>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
+        val path = "users/$uid/expenses"
+        emitAll(
+            userRoot(uid).collection("expenses")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(Expense::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.date }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeDiscounts(userId: String): Flow<List<Discount>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
+        val path = "users/$uid/discounts"
+        emitAll(
+            userRoot(uid).collection("discounts")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(Discount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeReviews(userId: String): Flow<List<ProductReview>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
+        val path = "users/$uid/reviews"
+        emitAll(
+            userRoot(uid).collection("reviews")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(ProductReview::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    suspend fun ensureSeeded(userId: String): Result<Unit> = try {
+        val uid = requireUserId()
+        check(uid == userId)
+        val configRef = userRoot(uid).collection("storeConfig").document("main")
+        val configSnap = configRef.get().await()
+        if (!configSnap.exists()) {
+            val batch = db.batch()
+            val cfg = DefaultCatalogSeed.defaultStoreConfig
+            batch.set(
+                configRef,
+                mapOf(
+                    "userId" to uid,
+                    "name" to cfg.name,
+                    "whatsapp" to cfg.whatsapp,
+                    "promo" to cfg.promo,
+                    "envios" to cfg.envios,
+                    "pagos" to cfg.pagos,
+                    "cambios" to cfg.cambios,
+                    "freeShipOver" to cfg.freeShipOver,
+                    "shipFlat" to cfg.shipFlat,
+                    "lowStock" to cfg.lowStock,
+                    "instagram" to cfg.instagram,
+                    "tiktok" to cfg.tiktok,
+                    "adminPin" to cfg.adminPin,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            val existingProds = userRoot(uid).collection("products").limit(1).get().await()
+            if (existingProds.isEmpty) {
+                DefaultCatalogSeed.defaultProducts.forEach { prod ->
+                    val prodRef = userRoot(uid).collection("products").document(prod.id)
+                    batch.set(prodRef, buildProductCreateMap(uid, prod))
+                }
+            }
+            val existingDiscounts = userRoot(uid).collection("discounts").limit(1).get().await()
+            if (existingDiscounts.isEmpty) {
+                DefaultCatalogSeed.defaultDiscounts.forEach { disc ->
+                    val discRef = userRoot(uid).collection("discounts").document(disc.id)
+                    batch.set(
+                        discRef,
+                        mapOf(
+                            "userId" to uid,
+                            "code" to disc.code,
+                            "discountType" to disc.discountType,
+                            "value" to disc.value,
+                            "minAmount" to disc.minAmount,
+                            "active" to disc.active,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            val existingReviews = userRoot(uid).collection("reviews").limit(1).get().await()
+            if (existingReviews.isEmpty) {
+                DefaultCatalogSeed.defaultReviews.forEach { rev ->
+                    val revRef = userRoot(uid).collection("reviews").document(rev.id)
+                    batch.set(revRef, buildReviewCreateMap(uid, rev))
+                }
+            }
+            batch.commit().await()
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "users/$userId")
+        Result.failure(e)
+    }
+
+    suspend fun ensureReviewsSeeded(userId: String): Result<Unit> = try {
+        val uid = requireUserId()
+        check(uid == userId)
+        val existingReviews = userRoot(uid).collection("reviews").limit(1).get().await()
+        if (existingReviews.isEmpty) {
+            val batch = db.batch()
+            DefaultCatalogSeed.defaultReviews.forEach { rev ->
+                val revRef = userRoot(uid).collection("reviews").document(rev.id)
+                batch.set(revRef, buildReviewCreateMap(uid, rev))
+            }
+            batch.commit().await()
+        }
+        Result.success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.WRITE, "users/$userId/reviews")
+        Result.failure(e)
+    }
+
+    suspend fun saveStoreConfig(userId: String, config: StoreConfig): Result<Unit> {
+        val path = "users/$userId/storeConfig/main"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val cleanName = config.name.trim().ifBlank { "Tendencia Shop" }.take(80)
+            val cleanWa = config.whatsapp.filter { it.isDigit() }.ifBlank { "573000000000" }.take(25)
+            val cleanPin = config.adminPin.trim().take(12).let { if (it.length >= 4) it else "2398" }
+            val ref = userRoot(uid).collection("storeConfig").document("main")
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "whatsapp" to cleanWa,
+                        "promo" to config.promo.trim().take(180),
+                        "envios" to config.envios.trim().take(300),
+                        "pagos" to config.pagos.trim().take(300),
+                        "cambios" to config.cambios.trim().take(300),
+                        "freeShipOver" to config.freeShipOver.coerceAtLeast(0L),
+                        "shipFlat" to config.shipFlat.coerceAtLeast(0L),
+                        "lowStock" to config.lowStock.coerceAtLeast(0L),
+                        "instagram" to config.instagram.trim().removePrefix("@").take(60),
+                        "tiktok" to config.tiktok.trim().removePrefix("@").take(60),
+                        "adminPin" to cleanPin,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "name" to cleanName,
+                        "whatsapp" to cleanWa,
+                        "promo" to config.promo.trim().take(180),
+                        "envios" to config.envios.trim().take(300),
+                        "pagos" to config.pagos.trim().take(300),
+                        "cambios" to config.cambios.trim().take(300),
+                        "freeShipOver" to config.freeShipOver.coerceAtLeast(0L),
+                        "shipFlat" to config.shipFlat.coerceAtLeast(0L),
+                        "lowStock" to config.lowStock.coerceAtLeast(0L),
+                        "instagram" to config.instagram.trim().removePrefix("@").take(60),
+                        "tiktok" to config.tiktok.trim().removePrefix("@").take(60),
+                        "adminPin" to cleanPin,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addProduct(userId: String, product: Product): Result<Unit> {
+        var path = "users/$userId/products"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val docId = "p_${System.currentTimeMillis()}"
+            val ref = userRoot(uid).collection("products").document(docId)
+            path = ref.path
+            ref.set(buildProductCreateMap(uid, product)).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateProduct(userId: String, product: Product): Result<Unit> {
+        val path = "users/$userId/products/${product.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(product.id.isNotBlank()) { "El ID del producto no puede estar vacío." }
+            val ref = userRoot(uid).collection("products").document(product.id)
+            val updates = mutableMapOf<String, Any>(
+                "name" to product.name.trim().ifBlank { "Producto" }.take(120),
+                "category" to product.category.trim().ifBlank { "General" }.take(60),
+                "description" to product.description.trim().take(500),
+                "price" to product.price.coerceAtLeast(0L),
+                "cost" to product.cost.coerceAtLeast(0L),
+                "emoji" to product.emoji.trim().ifBlank { "📦" }.take(16),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val img = product.imageUri?.trim()?.take(2000)
+            updates["imageUri"] = if (!img.isNullOrBlank()) img else FieldValue.delete()
+            val drw = product.drawableKey?.trim()?.take(60)
+            updates["drawableKey"] = if (!drw.isNullOrBlank()) drw else FieldValue.delete()
+            updates["stock"] = product.stock?.coerceAtLeast(0L) ?: FieldValue.delete()
+            updates["oldPrice"] = product.oldPrice?.takeIf { it > 0L } ?: FieldValue.delete()
+            ref.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteProduct(userId: String, productId: String): Result<Unit> {
+        val path = "users/$userId/products/$productId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(productId.isNotBlank())
+            userRoot(uid).collection("products").document(productId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun decrementStockBatch(userId: String, items: List<CartItem>): Result<Unit> {
+        val tracked = items.filter { it.product.id.isNotBlank() && it.product.stock != null && it.quantity > 0 }
+        if (tracked.isEmpty()) return Result.success(Unit)
+        val path = "users/$userId/products"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            db.runTransaction { tx ->
+                val refsAndItems = tracked.map { item ->
+                    userRoot(uid).collection("products").document(item.product.id) to item
+                }
+                val snapshots = refsAndItems.map { (ref, _) -> tx.get(ref) }
+                refsAndItems.forEachIndexed { idx, (ref, item) ->
+                    val snap = snapshots[idx]
+                    val currentStock = snap.getLong("stock")
+                    if (snap.exists() && currentStock != null) {
+                        val nextStock = (currentStock - item.quantity.toLong()).coerceAtLeast(0L)
+                        tx.update(
+                            ref,
+                            mapOf(
+                                "stock" to nextStock,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restockProduct(userId: String, productId: String, addUnits: Long): Result<Long> {
+        val path = "users/$userId/products/$productId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(productId.isNotBlank())
+            require(addUnits > 0L)
+            val ref = userRoot(uid).collection("products").document(productId)
+            val updatedStock = db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                val current = snap.getLong("stock") ?: 0L
+                val next = (current + addUnits).coerceAtLeast(0L)
+                tx.update(
+                    ref,
+                    mapOf(
+                        "stock" to next,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                next
+            }.await()
+            Result.success(updatedStock)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addSale(userId: String, sale: Sale): Result<Unit> {
+        var path = "users/$userId/sales"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val docId = "s_${System.currentTimeMillis()}"
+            val ref = userRoot(uid).collection("sales").document(docId)
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "date" to sale.date.take(10),
+                    "productName" to sale.productName.trim().ifBlank { "Pedido" }.take(140),
+                    "qty" to sale.qty.coerceAtLeast(1L),
+                    "total" to sale.total.coerceAtLeast(0L),
+                    "cost" to sale.cost.coerceAtLeast(0L),
+                    "customer" to sale.customer.trim().take(120),
+                    "tracking" to sale.tracking.trim().take(40),
+                    "status" to SaleStatus.fromWire(sale.status).wireValue,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateSale(userId: String, sale: Sale): Result<Unit> {
+        val path = "users/$userId/sales/${sale.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(sale.id.isNotBlank())
+            userRoot(uid).collection("sales").document(sale.id).update(
+                mapOf(
+                    "productName" to sale.productName.trim().ifBlank { "Pedido" }.take(140),
+                    "qty" to sale.qty.coerceAtLeast(1L),
+                    "total" to sale.total.coerceAtLeast(0L),
+                    "cost" to sale.cost.coerceAtLeast(0L),
+                    "customer" to sale.customer.trim().take(120),
+                    "tracking" to sale.tracking.trim().take(40),
+                    "status" to SaleStatus.fromWire(sale.status).wireValue,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateSaleStatus(userId: String, saleId: String, status: SaleStatus): Result<Unit> {
+        val path = "users/$userId/sales/$saleId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(saleId.isNotBlank())
+            userRoot(uid).collection("sales").document(saleId).update(
+                mapOf(
+                    "status" to status.wireValue,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSale(userId: String, saleId: String): Result<Unit> {
+        val path = "users/$userId/sales/$saleId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(saleId.isNotBlank())
+            userRoot(uid).collection("sales").document(saleId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addExpense(userId: String, expense: Expense): Result<Unit> {
+        var path = "users/$userId/expenses"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val docId = "e_${System.currentTimeMillis()}"
+            val ref = userRoot(uid).collection("expenses").document(docId)
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "date" to expense.date.take(10),
+                    "concept" to expense.concept.trim().ifBlank { "Gasto" }.take(140),
+                    "category" to expense.category.trim().ifBlank { "Otros" }.take(60),
+                    "amount" to expense.amount.coerceAtLeast(0L),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteExpense(userId: String, expenseId: String): Result<Unit> {
+        val path = "users/$userId/expenses/$expenseId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(expenseId.isNotBlank())
+            userRoot(uid).collection("expenses").document(expenseId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addDiscount(userId: String, discount: Discount): Result<Unit> {
+        var path = "users/$userId/discounts"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val cleanCode = discount.code.trim().uppercase().take(30)
+            require(cleanCode.length >= 2) { "El código debe tener al menos 2 caracteres." }
+            val docId = "d_${System.currentTimeMillis()}"
+            val ref = userRoot(uid).collection("discounts").document(docId)
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "code" to cleanCode,
+                    "discountType" to DiscountType.fromWire(discount.discountType).wireValue,
+                    "value" to discount.value.coerceAtLeast(0L),
+                    "minAmount" to discount.minAmount.coerceAtLeast(0L),
+                    "active" to discount.active,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleDiscount(userId: String, discountId: String, active: Boolean): Result<Unit> {
+        val path = "users/$userId/discounts/$discountId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(discountId.isNotBlank())
+            userRoot(uid).collection("discounts").document(discountId).update(
+                mapOf(
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDiscount(userId: String, discountId: String): Result<Unit> {
+        val path = "users/$userId/discounts/$discountId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(discountId.isNotBlank())
+            userRoot(uid).collection("discounts").document(discountId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addReview(userId: String, review: ProductReview): Result<Unit> {
+        var path = "users/$userId/reviews"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val cleanProductId = review.productId.trim().take(128)
+            require(cleanProductId.isNotBlank()) { "El producto es obligatorio." }
+            val cleanAuthor = review.authorName.trim().take(60)
+            require(cleanAuthor.length >= 2) { "Ingresa un nombre de al menos 2 caracteres." }
+            val cleanComment = review.comment.trim().take(500)
+            require(cleanComment.length >= 4) { "Escribe un comentario de al menos 4 caracteres." }
+            val docId = "r_${System.currentTimeMillis()}"
+            val ref = userRoot(uid).collection("reviews").document(docId)
+            path = ref.path
+            ref.set(
+                buildReviewCreateMap(
+                    uid = uid,
+                    review = review.copy(
+                        productId = cleanProductId,
+                        authorName = cleanAuthor,
+                        comment = cleanComment
+                    )
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteReview(userId: String, reviewId: String): Result<Unit> {
+        val path = "users/$userId/reviews/$reviewId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(reviewId.isNotBlank())
+            userRoot(uid).collection("reviews").document(reviewId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun buildReviewCreateMap(uid: String, review: ProductReview): Map<String, Any> {
+        val cleanDate = review.date.trim().take(10).let { if (it.length == 10) it else todayIsoDate() }
+        return mapOf(
+            "userId" to uid,
+            "productId" to review.productId.trim().take(128),
+            "authorName" to review.authorName.trim().ifBlank { "Cliente" }.take(60),
+            "rating" to review.rating.coerceIn(1, 5),
+            "comment" to review.comment.trim().take(500),
+            "date" to cleanDate,
+            "verifiedPurchase" to review.verifiedPurchase,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun buildProductCreateMap(uid: String, product: Product): Map<String, Any> {
+        return mapOf(
+            "userId" to uid,
+            "name" to product.name.trim().ifBlank { "Producto" }.take(120),
+            "category" to product.category.trim().ifBlank { "General" }.take(60),
+            "description" to product.description.trim().take(500),
+            "price" to product.price.coerceAtLeast(0L),
+            "cost" to product.cost.coerceAtLeast(0L),
+            "emoji" to product.emoji.trim().ifBlank { "📦" }.take(16),
+            "imageUri" to product.imageUri?.trim()?.takeIf { it.isNotBlank() }?.take(2000),
+            "drawableKey" to product.drawableKey?.trim()?.takeIf { it.isNotBlank() }?.take(60),
+            "stock" to product.stock?.coerceAtLeast(0L),
+            "oldPrice" to product.oldPrice?.takeIf { it > 0L },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null }.mapValues { it.value!! }
+    }
+
+    private fun logStreamErrorIfActive(
+        error: Throwable,
+        op: OperationType,
+        path: String,
+        uid: String
+    ) {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) return
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            handleFirestoreError(exceptionToLog, op, path)
+        }
+    }
+}
