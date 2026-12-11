@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.Product
 import com.example.data.model.ProductReview
 import com.example.ui.components.AdminReviewsModerationCard
+import com.example.ui.components.DailySalesBarChartCard
 import com.example.ui.components.PerformanceChartsSection
 import com.example.ui.components.ShopifyAppearanceCard
 import com.example.ui.state.AdminDashboardMetrics
@@ -207,6 +208,12 @@ fun AdminDashboardTab(
                     )
                 }
             }
+        }
+
+        item {
+            DailySalesBarChartCard(
+                dailyPoints = metrics.dailySalesHistory
+            )
         }
 
         item {

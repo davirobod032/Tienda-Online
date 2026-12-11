@@ -11,6 +11,7 @@ import com.example.data.model.Product
 import com.example.data.model.Sale
 import java.io.File
 import java.io.FileOutputStream
+import java.text.Normalizer
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,23 +59,80 @@ fun openExternalUrl(context: Context, url: String) {
     }
 }
 
-fun shareProduct(context: Context, product: Product) {
-    val text = buildString {
-        append("Mira este producto en Tendencia Shop: ")
-        append(product.name)
-        append(" — ")
-        append(formatCop(product.price))
-        if (product.description.isNotBlank()) {
-            append("\n")
-            append(product.description)
+fun buildProductShareUrl(
+    product: Product,
+    storeName: String = "Tendencia Shop"
+): String {
+    val storeSlug = Normalizer.normalize(storeName.ifBlank { "tendencia-shop" }, Normalizer.Form.NFD)
+        .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+        .lowercase()
+        .replace("[^a-z0-9]+".toRegex(), "")
+        .ifBlank { "tendenciashop" }
+    val productSlug = Normalizer.normalize(product.name.ifBlank { "producto" }, Normalizer.Form.NFD)
+        .replace("\\p{InCombiningDiacriticalMarks}+".toRegex(), "")
+        .lowercase()
+        .replace("[^a-z0-9]+".toRegex(), "-")
+        .trim('-')
+        .take(40)
+        .ifBlank { "articulo" }
+    val cleanId = product.id.trim().ifBlank { "item" }
+    return "https://$storeSlug.shop/p/$cleanId-$productSlug"
+}
+
+private fun buildProductShareText(
+    product: Product,
+    storeName: String
+): String {
+    val safeStore = storeName.ifBlank { "Tendencia Shop" }
+    val link = buildProductShareUrl(product, safeStore)
+    return buildString {
+        appendLine("Mira este artículo en $safeStore:")
+        append("*${product.name}* — ${formatCop(product.price)}")
+        if (product.hasDiscount && product.oldPrice != null) {
+            append(" (Antes ${formatCop(product.oldPrice)}, -${product.discountPercent}%)")
         }
+        if (product.description.isNotBlank()) {
+            appendLine()
+            append(product.description.trim())
+        }
+        appendLine()
+        append("Ver producto: $link")
     }
+}
+
+fun shareProduct(
+    context: Context,
+    product: Product,
+    storeName: String = "Tendencia Shop"
+) {
+    val text = buildProductShareText(product, storeName)
     val intent = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, product.name)
+        putExtra(Intent.EXTRA_SUBJECT, "${product.name} · ${storeName.ifBlank { "Tendencia Shop" }}")
         putExtra(Intent.EXTRA_TEXT, text)
     }
-    context.startActivity(Intent.createChooser(intent, "Compartir producto"))
+    try {
+        context.startActivity(Intent.createChooser(intent, "Compartir enlace del producto"))
+    } catch (_: android.content.ActivityNotFoundException) {
+        // Handled gracefully when no share target app is available
+    }
+}
+
+fun shareProductToWhatsApp(
+    context: Context,
+    product: Product,
+    storeName: String = "Tendencia Shop"
+) {
+    val text = buildProductShareText(product, storeName)
+    val uri = Uri.parse("https://wa.me/?text=${Uri.encode(text)}")
+    val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: android.content.ActivityNotFoundException) {
+        shareProduct(context, product, storeName)
+    }
 }
 
 fun buildWhatsAppOrderMessage(

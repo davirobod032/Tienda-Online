@@ -119,10 +119,29 @@ data class Discount(
     val value: Long = 0L,
     val minAmount: Long = 0L,
     val active: Boolean = true,
+    val description: String = "",
+    val expiresAt: String? = null,
+    val usageLimit: Long? = null,
+    val usedCount: Long = 0L,
+    val showInCart: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
     val typeEnum: DiscountType get() = DiscountType.fromWire(discountType)
+
+    fun checkExpired(todayIso: String): Boolean {
+        val exp = expiresAt?.trim()?.take(10) ?: return false
+        return exp.length == 10 && exp < todayIso
+    }
+
+    fun checkUsageExhausted(): Boolean =
+        usageLimit != null && usageLimit > 0L && usedCount >= usageLimit
+
+    fun checkRedeemable(todayIso: String): Boolean =
+        active && !checkExpired(todayIso) && !checkUsageExhausted()
+
+    fun remainingUses(): Long? =
+        usageLimit?.takeIf { it > 0L }?.let { (it - usedCount).coerceAtLeast(0L) }
 }
 
 @Keep
@@ -161,6 +180,17 @@ data class ProductRatingSummary(
     }
 }
 
+@Keep
+@IgnoreExtraProperties
+data class CloudCartItem(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val productId: String = "",
+    val quantity: Long = 1L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 data class CartItem(
     val product: Product,
     val quantity: Int
@@ -195,6 +225,22 @@ data class LastOrder(
     val items: List<OrderLineSnapshot> = emptyList(),
     val isLiveSynced: Boolean = false
 )
+
+data class OrderStatusAlert(
+    val id: String,
+    val orderCode: String,
+    val customerName: String = "",
+    val itemSummary: String = "",
+    val total: Long = 0L,
+    val previousStatus: String = SaleStatus.PENDIENTE.wireValue,
+    val newStatus: String = SaleStatus.ENVIADO.wireValue,
+    val date: String = "",
+    val timestampMillis: Long = System.currentTimeMillis(),
+    val read: Boolean = false
+) {
+    val previousStatusEnum: SaleStatus get() = SaleStatus.fromWire(previousStatus)
+    val newStatusEnum: SaleStatus get() = SaleStatus.fromWire(newStatus)
+}
 
 object DefaultCatalogSeed {
     val defaultStoreConfig = StoreConfig()
@@ -296,7 +342,19 @@ object DefaultCatalogSeed {
             discountType = DiscountType.PERCENT.wireValue,
             value = 10L,
             minAmount = 0L,
-            active = true
+            active = true,
+            description = "10% de descuento en tu primera compra",
+            showInCart = true
+        ),
+        Discount(
+            id = "d2",
+            code = "AHORRA15K",
+            discountType = DiscountType.FIXED.wireValue,
+            value = 15000L,
+            minAmount = 80000L,
+            active = true,
+            description = "Ahorra $15.000 en pedidos desde $80.000",
+            showInCart = true
         )
     )
 

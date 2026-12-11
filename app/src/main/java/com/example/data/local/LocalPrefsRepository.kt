@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.data.model.LastOrder
 import com.example.data.model.OrderLineSnapshot
+import com.example.data.model.OrderStatusAlert
 import com.example.data.model.ProductReview
 import com.example.data.model.SaleStatus
 import com.example.ui.theme.ThemePreference
@@ -31,6 +32,8 @@ class LocalPrefsRepository(private val context: Context) {
         val LAST_ORDER_JSON = stringPreferencesKey("last_order_json")
         val ORDERS_HISTORY_JSON = stringPreferencesKey("orders_history_json")
         val LOW_STOCK_ALERTS_ENABLED = booleanPreferencesKey("low_stock_alerts_enabled")
+        val ORDER_ALERTS_ENABLED = booleanPreferencesKey("order_alerts_enabled")
+        val ORDER_STATUS_ALERTS_JSON = stringPreferencesKey("order_status_alerts_json")
         val GUEST_REVIEWS_JSON = stringPreferencesKey("guest_reviews_json")
         val REVIEWS_SEEDED_UIDS = stringPreferencesKey("reviews_seeded_uids")
     }
@@ -73,6 +76,14 @@ class LocalPrefsRepository(private val context: Context) {
         prefs[Keys.LOW_STOCK_ALERTS_ENABLED] ?: true
     }
 
+    val orderAlertsEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[Keys.ORDER_ALERTS_ENABLED] ?: true
+    }
+
+    val orderStatusAlerts: Flow<List<OrderStatusAlert>> = context.dataStore.data.map { prefs ->
+        parseOrderStatusAlerts(prefs[Keys.ORDER_STATUS_ALERTS_JSON])
+    }
+
     val guestReviews: Flow<List<ProductReview>> = context.dataStore.data.map { prefs ->
         parseReviews(prefs[Keys.GUEST_REVIEWS_JSON])
     }
@@ -87,6 +98,82 @@ class LocalPrefsRepository(private val context: Context) {
 
     suspend fun setLowStockAlertsEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.LOW_STOCK_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setOrderAlertsEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.ORDER_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun updateStoredOrdersStatus(statusByCode: Map<String, SaleStatus>) {
+        if (statusByCode.isEmpty()) return
+        val normalized = statusByCode.mapKeys { it.key.trim().uppercase() }
+        context.dataStore.edit { prefs ->
+            val currentLast = parseLastOrder(prefs[Keys.LAST_ORDER_JSON])
+            if (currentLast != null) {
+                val nextStatus = normalized[currentLast.code.trim().uppercase()]
+                if (nextStatus != null && nextStatus != currentLast.status) {
+                    prefs[Keys.LAST_ORDER_JSON] = orderToJson(currentLast.copy(status = nextStatus)).toString()
+                }
+            }
+            val existing = parseOrderHistory(prefs[Keys.ORDERS_HISTORY_JSON]).ifEmpty {
+                listOfNotNull(currentLast)
+            }
+            if (existing.isNotEmpty()) {
+                var changed = false
+                val updated = existing.map { order ->
+                    val nextStatus = normalized[order.code.trim().uppercase()]
+                    if (nextStatus != null && nextStatus != order.status) {
+                        changed = true
+                        order.copy(status = nextStatus)
+                    } else {
+                        order
+                    }
+                }
+                if (changed) {
+                    val arr = JSONArray()
+                    updated.forEach { arr.put(orderToJson(it)) }
+                    prefs[Keys.ORDERS_HISTORY_JSON] = arr.toString()
+                }
+            }
+        }
+    }
+
+    suspend fun appendOrderStatusAlerts(alerts: List<OrderStatusAlert>) {
+        if (alerts.isEmpty()) return
+        context.dataStore.edit { prefs ->
+            val current = parseOrderStatusAlerts(prefs[Keys.ORDER_STATUS_ALERTS_JSON])
+            val newIds = alerts.map { it.id }.toSet()
+            val merged = (alerts.sortedByDescending { it.timestampMillis } +
+                current.filterNot { newIds.contains(it.id) }).take(30)
+            prefs[Keys.ORDER_STATUS_ALERTS_JSON] = serializeOrderStatusAlerts(merged)
+        }
+    }
+
+    suspend fun markOrderAlertRead(orderCode: String) {
+        val target = orderCode.trim()
+        if (target.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = parseOrderStatusAlerts(prefs[Keys.ORDER_STATUS_ALERTS_JSON])
+            val updated = current.map { alert ->
+                if (alert.orderCode.equals(target, ignoreCase = true)) alert.copy(read = true) else alert
+            }
+            prefs[Keys.ORDER_STATUS_ALERTS_JSON] = serializeOrderStatusAlerts(updated)
+        }
+    }
+
+    suspend fun markAllOrderAlertsRead() {
+        context.dataStore.edit { prefs ->
+            val current = parseOrderStatusAlerts(prefs[Keys.ORDER_STATUS_ALERTS_JSON])
+            if (current.any { !it.read }) {
+                prefs[Keys.ORDER_STATUS_ALERTS_JSON] = serializeOrderStatusAlerts(
+                    current.map { it.copy(read = true) }
+                )
+            }
+        }
+    }
+
+    suspend fun clearOrderStatusAlerts() {
+        context.dataStore.edit { it.remove(Keys.ORDER_STATUS_ALERTS_JSON) }
     }
 
     suspend fun saveCart(cart: Map<String, Int>) {
@@ -286,6 +373,53 @@ class LocalPrefsRepository(private val context: Context) {
                     verifiedPurchase = obj.optBoolean("verifiedPurchase", false)
                 )
             }.filterNotNull().filter { it.productId.isNotBlank() && it.authorName.isNotBlank() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun serializeOrderStatusAlerts(alerts: List<OrderStatusAlert>): String {
+        val arr = JSONArray()
+        alerts.forEach { a ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", a.id)
+                    put("orderCode", a.orderCode)
+                    put("customerName", a.customerName)
+                    put("itemSummary", a.itemSummary)
+                    put("total", a.total)
+                    put("previousStatus", a.previousStatus)
+                    put("newStatus", a.newStatus)
+                    put("date", a.date)
+                    put("timestampMillis", a.timestampMillis)
+                    put("read", a.read)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    private fun parseOrderStatusAlerts(raw: String?): List<OrderStatusAlert> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            List(arr.length()) { idx ->
+                val obj = arr.optJSONObject(idx) ?: return@List null
+                val code = obj.optString("orderCode")
+                if (code.isBlank()) return@List null
+                OrderStatusAlert(
+                    id = obj.optString("id").ifBlank { "${code}_${idx}" },
+                    orderCode = code,
+                    customerName = obj.optString("customerName"),
+                    itemSummary = obj.optString("itemSummary"),
+                    total = obj.optLong("total", 0L),
+                    previousStatus = obj.optString("previousStatus", SaleStatus.PENDIENTE.wireValue),
+                    newStatus = obj.optString("newStatus", SaleStatus.ENVIADO.wireValue),
+                    date = obj.optString("date"),
+                    timestampMillis = obj.optLong("timestampMillis", 0L),
+                    read = obj.optBoolean("read", false)
+                )
+            }.filterNotNull().sortedByDescending { it.timestampMillis }
         } catch (_: Exception) {
             emptyList()
         }

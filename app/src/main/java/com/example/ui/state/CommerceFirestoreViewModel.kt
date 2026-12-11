@@ -5,8 +5,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.local.LocalPrefsRepository
 import com.example.data.model.CartItem
+import com.example.data.model.CloudCartItem
 import com.example.data.model.Discount
 import com.example.data.model.Expense
+import com.example.data.model.LastOrder
 import com.example.data.model.Product
 import com.example.data.model.ProductReview
 import com.example.data.model.Sale
@@ -26,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -34,71 +37,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-enum class AdminPeriod(val label: String, val subtitle: String) {
-    HOY("Hoy", "hoy"),
-    SEMANA("7 días", "últimos 7 días"),
-    MES("Mes", "este mes"),
-    TODO("Todo", "todo el tiempo")
-}
-
-data class DailyChartPoint(
-    val isoDate: String,
-    val label: String,
-    val total: Long,
-    val expensesTotal: Long = 0L
-) {
-    val net: Long get() = total - expensesTotal
-}
-
-data class WeeklyPerformancePoint(
-    val weekKey: String,
-    val label: String,
-    val rangeLabel: String,
-    val salesTotal: Long,
-    val expensesTotal: Long,
-    val productCostTotal: Long,
-    val orderCount: Int
-) {
-    val netProfit: Long get() = salesTotal - productCostTotal - expensesTotal
-    val operatingBalance: Long get() = salesTotal - expensesTotal
-}
-
-data class CategoryExpenseSummary(
-    val category: String,
-    val total: Long,
-    val ratio: Float
-)
-
-data class TopProductSummary(
-    val name: String,
-    val revenue: Long
-)
-
-data class AdminDashboardMetrics(
-    val revenue: Long = 0L,
-    val productCost: Long = 0L,
-    val expensesTotal: Long = 0L,
-    val netProfit: Long = 0L,
-    val orderCount: Int = 0,
-    val pendingCount: Int = 0,
-    val averageTicket: Long = 0L,
-    val marginPercent: Int = 0,
-    val lowStockProducts: List<Product> = emptyList(),
-    val dailyChart: List<DailyChartPoint> = emptyList(),
-    val weeklyChart: List<WeeklyPerformancePoint> = emptyList(),
-    val expensesByCategory: List<CategoryExpenseSummary> = emptyList(),
-    val topProducts: List<TopProductSummary> = emptyList(),
-    val recentSales: List<Sale> = emptyList()
-)
-
-data class LowStockAlertEvent(
-    val newlyLowProducts: List<Product>,
-    val allLowProducts: List<Product>,
-    val threshold: Long,
-    val isInitialSync: Boolean
-)
-
-class AdminViewModel(
+class CommerceFirestoreViewModel(
     private val repository: MerchantRepository,
     private val currentUserId: String,
     private val prefs: LocalPrefsRepository? = null
@@ -140,6 +79,23 @@ class AdminViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    val cart: StateFlow<UiState<List<CloudCartItem>>> = syncTrigger
+        .flatMapLatest {
+            repository.observeCart(currentUserId)
+                .map<List<CloudCartItem>, UiState<List<CloudCartItem>>> { UiState.Success(it) }
+                .catch { emit(unwrapFirestoreError(it, "No se pudo sincronizar el carrito")) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val cartMap: StateFlow<Map<String, Int>> = cart
+        .map { state ->
+            (state as? UiState.Success)?.data
+                ?.associate { it.productId to it.quantity.toInt().coerceIn(1, 999) }
+                ?: emptyMap()
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val sales: StateFlow<UiState<List<Sale>>> = syncTrigger
         .flatMapLatest {
             repository.observeSales(currentUserId)
@@ -175,6 +131,33 @@ class AdminViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    val realtimeState: StateFlow<CommerceRealtimeState> = combine(
+        products,
+        cart,
+        sales,
+        expenses
+    ) { prodState, cartState, saleState, expState ->
+        val prodList = (prodState as? UiState.Success)?.data.orEmpty()
+        val cartList = (cartState as? UiState.Success)?.data.orEmpty()
+        val saleList = (saleState as? UiState.Success)?.data.orEmpty()
+        val expList = (expState as? UiState.Success)?.data.orEmpty()
+
+        val firstErr = listOf(prodState, cartState, saleState, expState)
+            .filterIsInstance<UiState.Error>()
+            .firstOrNull()
+        val loading = listOf(prodState, cartState, saleState, expState)
+            .any { it is UiState.Loading }
+
+        CommerceRealtimeState(
+            productsCount = prodList.size,
+            cartUnitsCount = cartList.sumOf { it.quantity.toInt().coerceAtLeast(0) },
+            salesCount = saleList.size,
+            expensesCount = expList.size,
+            isSyncing = loading,
+            errorMessage = firstErr?.message
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), CommerceRealtimeState())
+
     val dashboardMetrics: StateFlow<AdminDashboardMetrics> = combine(
         storeConfig,
         products,
@@ -204,7 +187,8 @@ class AdminViewModel(
 
         val lowStock = prodList.filter { it.stock != null && it.stock <= cfg.lowStock }
 
-        val chartPoints = buildLast14DaysChart(saleList, expList)
+        val dailyHistory30 = buildDailyHistoryChart(saleList, expList, days = 30)
+        val chartPoints = dailyHistory30.takeLast(14)
         val weeklyChartPoints = buildLast8WeeksChart(saleList, expList)
 
         val expByCatMap = periodExpenses.groupBy { it.category }.mapValues { (_, list) ->
@@ -237,6 +221,7 @@ class AdminViewModel(
             marginPercent = marginPct,
             lowStockProducts = lowStock,
             dailyChart = chartPoints,
+            dailySalesHistory = dailyHistory30,
             weeklyChart = weeklyChartPoints,
             expensesByCategory = expByCat,
             topProducts = topProducts,
@@ -245,11 +230,11 @@ class AdminViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), AdminDashboardMetrics())
 
     init {
-        ensureInitialSeed()
+        ensureInitialSeedAndCartMerge()
         observeRealTimeLowStockAlerts()
     }
 
-    private fun ensureInitialSeed() {
+    private fun ensureInitialSeedAndCartMerge() {
         viewModelScope.launch {
             repository.ensureSeeded(currentUserId)
                 .onSuccess {
@@ -259,6 +244,14 @@ class AdminViewModel(
                     }
                 }
                 .onFailure { _messages.tryEmit("Error sincronizando datos iniciales: ${it.localizedMessage}") }
+
+            if (prefs != null) {
+                val guestCart = prefs.cart.first()
+                if (guestCart.isNotEmpty()) {
+                    repository.mergeGuestCartToCloud(currentUserId, guestCart)
+                        .onSuccess { prefs.saveCart(emptyMap()) }
+                }
+            }
         }
     }
 
@@ -305,7 +298,7 @@ class AdminViewModel(
 
     fun retryInitialSync() {
         syncTrigger.value += 1
-        ensureInitialSeed()
+        ensureInitialSeedAndCartMerge()
     }
 
     fun selectPeriod(period: AdminPeriod) {
@@ -321,6 +314,87 @@ class AdminViewModel(
 
     fun lockPin() {
         _isPinUnlocked.value = false
+    }
+
+    fun addToCart(product: Product, quantity: Int = 1) {
+        if (product.id.isBlank() || quantity <= 0) return
+        val currentQty = cartMap.value[product.id] ?: 0
+        val maxStock = product.stock ?: Long.MAX_VALUE
+        if (currentQty + quantity > maxStock) {
+            _messages.tryEmit("Solo hay $maxStock unidades disponibles")
+            return
+        }
+        val targetQty = (currentQty + quantity).coerceIn(1, 999)
+        viewModelScope.launch {
+            repository.setCartItemQuantity(currentUserId, product.id, targetQty)
+                .onSuccess { _messages.tryEmit("Agregado al carrito ✓") }
+                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al actualizar carrito") }
+        }
+    }
+
+    fun decrementCartItem(productId: String) {
+        val currentQty = cartMap.value[productId] ?: 0
+        val nextQty = currentQty - 1
+        viewModelScope.launch {
+            if (nextQty <= 0) {
+                repository.removeCartItem(currentUserId, productId)
+            } else {
+                repository.setCartItemQuantity(currentUserId, productId, nextQty)
+            }.onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al actualizar carrito") }
+        }
+    }
+
+    fun removeCartItem(productId: String) {
+        viewModelScope.launch {
+            repository.removeCartItem(currentUserId, productId)
+                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al quitar del carrito") }
+        }
+    }
+
+    fun clearCart() {
+        viewModelScope.launch {
+            repository.clearCart(currentUserId)
+                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al vaciar carrito") }
+        }
+    }
+
+    fun reorderFromOrder(order: LastOrder): Boolean {
+        if (order.items.isEmpty()) {
+            _messages.tryEmit("Este pedido no tiene detalle de productos para repetir")
+            return false
+        }
+        val catalog = (products.value as? UiState.Success)?.data ?: return false
+        val currentMap = cartMap.value.toMutableMap()
+        val updates = mutableMapOf<String, Int>()
+        var addedUnits = 0
+        order.items.forEach { snapshot ->
+            val product = catalog.firstOrNull {
+                (snapshot.productId.isNotBlank() && it.id == snapshot.productId) ||
+                    it.name.equals(snapshot.productName, ignoreCase = true)
+            } ?: return@forEach
+            if (product.isOutOfStock) return@forEach
+            val existing = currentMap[product.id] ?: 0
+            val maxStock = product.stock?.toInt() ?: Int.MAX_VALUE
+            val room = (maxStock - existing).coerceAtLeast(0)
+            val addQty = minOf(snapshot.quantity, room)
+            if (addQty > 0) {
+                val next = (existing + addQty).coerceIn(1, 999)
+                currentMap[product.id] = next
+                updates[product.id] = next
+                addedUnits += addQty
+            }
+        }
+        if (addedUnits <= 0 || updates.isEmpty()) {
+            _messages.tryEmit("Los productos de ${order.code} están agotados o ya no están en catálogo")
+            return false
+        }
+        viewModelScope.launch {
+            updates.forEach { (productId, targetQty) ->
+                repository.setCartItemQuantity(currentUserId, productId, targetQty)
+            }
+            _messages.tryEmit("Agregamos $addedUnits prod. de ${order.code} al carrito ✓")
+        }
+        return true
     }
 
     fun saveStoreConfig(config: StoreConfig) {
@@ -350,7 +424,10 @@ class AdminViewModel(
     fun deleteProduct(productId: String) {
         viewModelScope.launch {
             repository.deleteProduct(currentUserId, productId)
-                .onSuccess { _messages.tryEmit("Producto eliminado") }
+                .onSuccess {
+                    repository.removeCartItem(currentUserId, productId)
+                    _messages.tryEmit("Producto eliminado")
+                }
                 .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al eliminar producto") }
         }
     }
@@ -393,7 +470,8 @@ class AdminViewModel(
         customerName: String,
         items: List<CartItem>,
         total: Long,
-        costTotal: Long
+        costTotal: Long,
+        appliedCode: String? = null
     ) {
         if (items.isEmpty()) return
         val summaryName = if (items.size == 1) {
@@ -417,6 +495,10 @@ class AdminViewModel(
                 )
             )
             repository.decrementStockBatch(currentUserId, items)
+            if (!appliedCode.isNullOrBlank()) {
+                repository.incrementDiscountUsage(currentUserId, appliedCode)
+            }
+            repository.clearCart(currentUserId)
         }
     }
 
@@ -431,6 +513,7 @@ class AdminViewModel(
     fun updateSaleStatus(saleId: String, status: SaleStatus) {
         viewModelScope.launch {
             repository.updateSaleStatus(currentUserId, saleId, status)
+                .onSuccess { _messages.tryEmit("Estado actualizado a ${status.label} ✓") }
                 .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al cambiar estado") }
         }
     }
@@ -462,23 +545,31 @@ class AdminViewModel(
     fun addDiscount(discount: Discount) {
         viewModelScope.launch {
             repository.addDiscount(currentUserId, discount)
-                .onSuccess { _messages.tryEmit("Código creado ✓") }
-                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al crear código") }
+                .onSuccess { _messages.tryEmit("Cupón ${discount.code.trim().uppercase()} creado ✓") }
+                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al crear cupón") }
+        }
+    }
+
+    fun updateDiscount(discount: Discount) {
+        viewModelScope.launch {
+            repository.updateDiscount(currentUserId, discount)
+                .onSuccess { _messages.tryEmit("Cupón ${discount.code.trim().uppercase()} actualizado ✓") }
+                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al actualizar cupón") }
         }
     }
 
     fun toggleDiscount(discountId: String, active: Boolean) {
         viewModelScope.launch {
             repository.toggleDiscount(currentUserId, discountId, active)
-                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al actualizar código") }
+                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al actualizar cupón") }
         }
     }
 
     fun deleteDiscount(discountId: String) {
         viewModelScope.launch {
             repository.deleteDiscount(currentUserId, discountId)
-                .onSuccess { _messages.tryEmit("Código eliminado") }
-                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al eliminar código") }
+                .onSuccess { _messages.tryEmit("Cupón eliminado") }
+                .onFailure { _messages.tryEmit(it.localizedMessage ?: "Error al eliminar cupón") }
         }
     }
 
@@ -523,28 +614,36 @@ class AdminViewModel(
         }
     }
 
-    private fun buildLast14DaysChart(
+    private fun buildDailyHistoryChart(
         allSales: List<Sale>,
-        allExpenses: List<Expense>
+        allExpenses: List<Expense>,
+        days: Int = 30
     ): List<DailyChartPoint> {
+        val safeDays = days.coerceAtLeast(1)
         val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val labelFmt = SimpleDateFormat("d/M", Locale.US)
+        val fullFmt = SimpleDateFormat("EEE d MMM", Locale.forLanguageTag("es-CO"))
         val salesByDate = allSales
             .filter { it.statusEnum != SaleStatus.CANCELADO }
             .groupBy { it.date }
-            .mapValues { (_, list) -> list.sumOf { it.total } }
         val expensesByDate = allExpenses
             .groupBy { it.date }
             .mapValues { (_, list) -> list.sumOf { it.amount } }
 
-        return (13 downTo 0).map { daysAgo ->
+        return (safeDays - 1 downTo 0).map { daysAgo ->
             val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysAgo) }
             val iso = isoFmt.format(cal.time)
+            val daySales = salesByDate[iso].orEmpty()
+            val formattedFull = fullFmt.format(cal.time)
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.forLanguageTag("es-CO")) else it.toString() }
             DailyChartPoint(
                 isoDate = iso,
                 label = labelFmt.format(cal.time),
-                total = salesByDate[iso] ?: 0L,
-                expensesTotal = expensesByDate[iso] ?: 0L
+                fullLabel = if (daysAgo == 0) "Hoy · $formattedFull" else formattedFull,
+                total = daySales.sumOf { it.total },
+                expensesTotal = expensesByDate[iso] ?: 0L,
+                orderCount = daySales.size,
+                unitsSold = daySales.sumOf { it.qty.toInt().coerceAtLeast(0) }
             )
         }
     }
@@ -595,7 +694,7 @@ class AdminViewModel(
     }
 
     private companion object {
-        const val TAG = "AdminViewModel"
+        const val TAG = "CommerceFirestoreVM"
         const val STOP_TIMEOUT_MS = 5000L
     }
 }

@@ -22,6 +22,7 @@ object StockNotificationHelper {
     const val EXTRA_OPEN_ADMIN = "extra_open_admin"
     const val EXTRA_ADMIN_TAB = "extra_admin_tab"
     private const val BATCH_NOTIFICATION_ID = 4201
+    private const val NOTIFICATION_TAG = "low_stock"
     private const val TAG = "StockNotificationHelper"
 
     fun hasNotificationPermission(context: Context): Boolean {
@@ -126,7 +127,7 @@ object StockNotificationHelper {
             .build()
 
         return try {
-            manager.notify(notifId, notification)
+            manager.notify(NOTIFICATION_TAG, notifId, notification)
             true
         } catch (se: SecurityException) {
             Log.w(TAG, "Permiso de notificaciones denegado al emitir alerta", se)
@@ -136,7 +137,19 @@ object StockNotificationHelper {
 
     fun cancelLowStockNotifications(context: Context) {
         try {
-            NotificationManagerCompat.from(context).cancelAll()
+            val sysManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val active = sysManager?.activeNotifications.orEmpty()
+            val compat = NotificationManagerCompat.from(context)
+            var cancelledAny = false
+            active.forEach { sbn ->
+                if (sbn.tag == NOTIFICATION_TAG) {
+                    compat.cancel(NOTIFICATION_TAG, sbn.id)
+                    cancelledAny = true
+                }
+            }
+            if (!cancelledAny) {
+                compat.cancel(NOTIFICATION_TAG, BATCH_NOTIFICATION_ID)
+            }
         } catch (e: Exception) {
             Log.w(TAG, "No se pudieron limpiar las notificaciones", e)
         }

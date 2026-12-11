@@ -45,6 +45,8 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.LocalShipping
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
@@ -62,7 +64,9 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,20 +89,33 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.LastOrder
+import com.example.data.model.OrderStatusAlert
 import com.example.data.model.SaleStatus
 import com.example.data.model.StoreConfig
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.util.formatCop
 import com.example.util.openWhatsAppMessage
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun CustomerOrdersScreen(
     storeConfig: StoreConfig,
     orders: List<LastOrder>,
     remoteTrackedOrders: List<LastOrder>,
+    orderAlertsEnabled: Boolean = true,
+    hasNotificationPermission: Boolean = true,
+    orderStatusAlerts: List<OrderStatusAlert> = emptyList(),
     highlightedCode: String? = null,
     onConsumeHighlight: () -> Unit = {},
+    onToggleOrderAlerts: (Boolean) -> Unit = {},
+    onRequestNotificationPermission: () -> Unit = {},
+    onTestOrderAlert: () -> Unit = {},
+    onMarkAlertRead: (String) -> Unit = {},
+    onMarkAllAlertsRead: () -> Unit = {},
+    onClearAlerts: () -> Unit = {},
     onCopyToast: () -> Unit,
     onReorder: (LastOrder) -> Unit,
     onExploreCatalog: () -> Unit,
@@ -113,6 +130,7 @@ fun CustomerOrdersScreen(
     LaunchedEffect(highlightedCode) {
         if (!highlightedCode.isNullOrBlank()) {
             searchQuery = highlightedCode
+            onMarkAlertRead(highlightedCode)
             onConsumeHighlight()
         }
     }
@@ -167,6 +185,31 @@ fun CustomerOrdersScreen(
                     activeOrders = activeCount,
                     deliveredOrders = deliveredCount
                 )
+            }
+
+            item {
+                OrderAlertsSettingsCard(
+                    alertsEnabled = orderAlertsEnabled,
+                    hasPermission = hasNotificationPermission,
+                    onToggleAlerts = onToggleOrderAlerts,
+                    onRequestPermission = onRequestNotificationPermission,
+                    onTestAlert = onTestOrderAlert
+                )
+            }
+
+            if (orderStatusAlerts.isNotEmpty()) {
+                item {
+                    OrderStatusAlertsFeedCard(
+                        alerts = orderStatusAlerts,
+                        onSelectAlert = { alert ->
+                            searchQuery = alert.orderCode
+                            selectedStatusFilter = null
+                            onMarkAlertRead(alert.orderCode)
+                        },
+                        onMarkAllRead = onMarkAllAlertsRead,
+                        onClearAll = onClearAlerts
+                    )
+                }
             }
 
             item {
@@ -1004,6 +1047,314 @@ private fun EmptyOrdersStateCard(onExploreCatalog: () -> Unit) {
                     .testTag("orders_explore_catalog_button")
             ) {
                 Text("Explorar catálogo")
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderAlertsSettingsCard(
+    alertsEnabled: Boolean,
+    hasPermission: Boolean,
+    onToggleAlerts: (Boolean) -> Unit,
+    onRequestPermission: () -> Unit,
+    onTestAlert: () -> Unit
+) {
+    val ext = LocalTendenciaColors.current
+    val isActive = alertsEnabled && hasPermission
+    val iconBg = when {
+        !hasPermission && alertsEnabled -> ext.warningContainer
+        isActive -> ext.successContainer
+        else -> ext.subtleSurface
+    }
+    val iconTint = when {
+        !hasPermission && alertsEnabled -> ext.warning
+        isActive -> ext.success
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, ext.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .testTag("orders_alerts_settings_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = iconBg,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isActive) Icons.Filled.NotificationsActive else Icons.Filled.NotificationsOff,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Alertas de cambio de estado",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = when {
+                            !alertsEnabled -> "Notificaciones locales pausadas para tus pedidos."
+                            !hasPermission -> "Activa el permiso para recibir aviso cuando tu pedido cambie a Enviado o Entregado."
+                            else -> "Te avisamos al instante cuando tu pedido pase a Enviado, Entregado o Cancelado."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = alertsEnabled,
+                    onCheckedChange = onToggleAlerts,
+                    modifier = Modifier.testTag("orders_alerts_switch")
+                )
+            }
+
+            if (alertsEnabled) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!hasPermission) {
+                        Button(
+                            onClick = onRequestPermission,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("orders_request_notif_permission_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.NotificationsActive,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Permitir notificaciones")
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = ext.successContainer,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = ext.success,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Alertas locales activas",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = ext.success,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onTestAlert,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("orders_test_alert_button")
+                        ) {
+                            Text("Probar alerta")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OrderStatusAlertsFeedCard(
+    alerts: List<OrderStatusAlert>,
+    onSelectAlert: (OrderStatusAlert) -> Unit,
+    onMarkAllRead: () -> Unit,
+    onClearAll: () -> Unit
+) {
+    val ext = LocalTendenciaColors.current
+    val unreadCount = remember(alerts) { alerts.count { !it.read } }
+    val timeFormatter = remember { SimpleDateFormat("HH:mm · d MMM", Locale.forLanguageTag("es-CO")) }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (unreadCount > 0) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else ext.cardBorder
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .testTag("orders_alerts_feed_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Avisos recientes",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (unreadCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = "$unreadCount nueva${if (unreadCount > 1) "s" else ""}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (unreadCount > 0) {
+                        TextButton(onClick = onMarkAllRead) {
+                            Text("Marcar leídas")
+                        }
+                    }
+                    TextButton(onClick = onClearAll) {
+                        Text("Limpiar")
+                    }
+                }
+            }
+
+            alerts.take(5).forEach { alert ->
+                val (accent, container, icon) = when (alert.newStatusEnum) {
+                    SaleStatus.PENDIENTE -> Triple(ext.warning, ext.warningContainer, Icons.Filled.Schedule)
+                    SaleStatus.ENVIADO -> Triple(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.primaryContainer, Icons.Filled.LocalShipping)
+                    SaleStatus.ENTREGADO -> Triple(ext.success, ext.successContainer, Icons.Filled.CheckCircle)
+                    SaleStatus.CANCELADO -> Triple(MaterialTheme.colorScheme.error, MaterialTheme.colorScheme.errorContainer, Icons.Filled.Cancel)
+                }
+                val formattedTime = remember(alert.timestampMillis) {
+                    if (alert.timestampMillis > 0L) timeFormatter.format(Date(alert.timestampMillis)) else alert.date
+                }
+
+                Surface(
+                    onClick = { onSelectAlert(alert) },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (!alert.read) container.copy(alpha = 0.55f) else MaterialTheme.colorScheme.background,
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (!alert.read) accent.copy(alpha = 0.4f) else ext.cardBorder
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_alert_item_${alert.orderCode}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = container,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = accent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = alert.orderCode,
+                                    fontFamily = JetBrainsMonoFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = "${alert.previousStatusEnum.label} → ${alert.newStatusEnum.label}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (alert.itemSummary.isNotBlank()) {
+                                Text(
+                                    text = alert.itemSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (formattedTime.isNotBlank()) {
+                                Text(
+                                    text = formattedTime,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        if (!alert.read) {
+                            Box(
+                                modifier = Modifier
+                                    .size(9.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

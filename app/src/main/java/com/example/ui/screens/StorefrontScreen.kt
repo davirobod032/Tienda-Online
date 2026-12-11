@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -17,8 +18,10 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -68,6 +71,7 @@ import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Inventory2
@@ -108,12 +112,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -874,6 +883,11 @@ private fun ProductGridCard(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTendenciaColors.current
+    val density = LocalDensity.current
+    val cardInteractionSource = remember { MutableInteractionSource() }
+    val isHovered by cardInteractionSource.collectIsHoveredAsState()
+    val isPressed by cardInteractionSource.collectIsPressedAsState()
+
     var pressedAdd by remember { mutableStateOf(false) }
     var justAdded by remember { mutableStateOf(false) }
 
@@ -898,36 +912,99 @@ private fun ProductGridCard(
         label = "add_btn_scale"
     )
     val cardScale by animateFloatAsState(
-        targetValue = if (pressedAdd) 0.97f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        targetValue = when {
+            isPressed || pressedAdd -> 0.97f
+            isHovered -> 1.02f
+            else -> 1f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
         label = "product_card_scale"
     )
+    val cardLiftDp by animateDpAsState(
+        targetValue = when {
+            isPressed -> 1.dp
+            isHovered -> (-4).dp
+            else -> 0.dp
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "product_card_lift"
+    )
+    val cardElevation by animateDpAsState(
+        targetValue = when {
+            isPressed -> 2.dp
+            isHovered -> 10.dp
+            justAdded -> 6.dp
+            else -> 1.5.dp
+        },
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "product_card_elevation"
+    )
+    val mediaZoom by animateFloatAsState(
+        targetValue = if (isHovered || isPressed) 1.07f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "product_media_zoom"
+    )
     val borderColor by animateColorAsState(
-        targetValue = if (justAdded) ext.success else ext.cardBorder,
-        animationSpec = tween(220),
+        targetValue = when {
+            justAdded -> ext.success
+            isPressed -> MaterialTheme.colorScheme.primary
+            isHovered -> MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            else -> ext.cardBorder
+        },
+        animationSpec = tween(200),
         label = "product_card_border"
+    )
+    val borderWidth by animateDpAsState(
+        targetValue = if (justAdded || isHovered || isPressed) 1.5.dp else 1.dp,
+        animationSpec = tween(180),
+        label = "product_card_border_width"
     )
 
     Card(
+        onClick = onClick,
+        interactionSource = cardInteractionSource,
         modifier = modifier
             .fillMaxWidth()
-            .scale(cardScale)
-            .clickable(onClick = onClick)
+            .graphicsLayer {
+                scaleX = cardScale
+                scaleY = cardScale
+                translationY = with(density) { cardLiftDp.toPx() }
+            }
+            .pointerHoverIcon(PointerIcon.Hand)
             .testTag("product_card_${product.id}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(if (justAdded) 1.5.dp else 1.dp, borderColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (justAdded) 4.dp else 1.dp)
+        border = BorderStroke(borderWidth, borderColor),
+        elevation = CardDefaults.cardElevation(
+            defaultElevation = cardElevation,
+            pressedElevation = 2.dp,
+            hoveredElevation = 10.dp
+        )
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(148.dp)
+                    .clipToBounds()
             ) {
                 ProductMediaBox(
                     product = product,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = mediaZoom
+                            scaleY = mediaZoom
+                        }
                 )
                 ProductStatusBadge(
                     product = product,
@@ -943,6 +1020,39 @@ private fun ProductGridCard(
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
                 )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isHovered,
+                    enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.9f, animationSpec = tween(160)),
+                    exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.92f, animationSpec = tween(120)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        shadowElevation = 3.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Visibility,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Vista rápida",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
             }
 
             Column(

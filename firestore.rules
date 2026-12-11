@@ -85,9 +85,15 @@ service cloud.firestore {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.code is string && data.code.size() >= 2 && data.code.size() <= 30 &&
              data.discountType in ['percent', 'fixed'] &&
-             data.value is int && data.value >= 0 &&
+             data.value is int && data.value >= 1 &&
+             (data.discountType != 'percent' || data.value <= 100) &&
              data.minAmount is int && data.minAmount >= 0 &&
-             data.active is bool;
+             data.active is bool &&
+             (!('description' in data) || (data.description is string && data.description.size() <= 140)) &&
+             (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() == 10 && data.expiresAt.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+             (!('usageLimit' in data) || (data.usageLimit is int && data.usageLimit >= 1)) &&
+             (!('usedCount' in data) || (data.usedCount is int && data.usedCount >= 0)) &&
+             (!('showInCart' in data) || data.showInCart is bool);
     }
 
     function isValidReview(data) {
@@ -98,6 +104,12 @@ service cloud.firestore {
              data.comment is string && data.comment.size() >= 4 && data.comment.size() <= 500 &&
              data.date is string && data.date.size() == 10 &&
              data.verifiedPurchase is bool;
+    }
+
+    function isValidCartItem(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
+             data.quantity is int && data.quantity >= 1 && data.quantity <= 999;
     }
 
     match /users/{userId}/storeConfig/{configId} {
@@ -191,7 +203,7 @@ service cloud.firestore {
                        isValidId(discountId) &&
                        incoming().userId == userId &&
                        incoming().keys().hasAll(['userId', 'code', 'discountType', 'value', 'minAmount', 'active', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'code', 'discountType', 'value', 'minAmount', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'code', 'discountType', 'value', 'minAmount', 'active', 'description', 'expiresAt', 'usageLimit', 'usedCount', 'showInCart', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidDiscount(incoming());
@@ -201,7 +213,7 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        isValidTimestamp(incoming().updatedAt) &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['code', 'discountType', 'value', 'minAmount', 'active', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['code', 'discountType', 'value', 'minAmount', 'active', 'description', 'expiresAt', 'usageLimit', 'usedCount', 'showInCart', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(discountId);
     }
 
@@ -225,6 +237,29 @@ service cloud.firestore {
                        isValidTimestamp(incoming().updatedAt) &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'rating', 'comment', 'date', 'verifiedPurchase', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(reviewId);
+    }
+
+    match /users/{userId}/cart/{cartItemId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(cartItemId);
+      allow create: if isOwner(userId) &&
+                       isValidId(cartItemId) &&
+                       incoming().userId == userId &&
+                       incoming().productId == cartItemId &&
+                       incoming().keys().hasAll(['userId', 'productId', 'quantity', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'productId', 'quantity', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidCartItem(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(cartItemId) &&
+                       isValidCartItem(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().productId == existing().productId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(cartItemId);
     }
   }
 }

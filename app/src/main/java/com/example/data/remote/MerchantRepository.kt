@@ -3,6 +3,7 @@ package com.example.data.remote
 import android.content.Context
 import com.example.R
 import com.example.data.model.CartItem
+import com.example.data.model.CloudCartItem
 import com.example.data.model.DefaultCatalogSeed
 import com.example.data.model.Discount
 import com.example.data.model.DiscountType
@@ -126,6 +127,10 @@ class MerchantRepository(
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(Discount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareByDescending<Discount> { it.active }
+                                .thenByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                        )
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
@@ -144,6 +149,24 @@ class MerchantRepository(
                 .map { snapshot ->
                     snapshot.toObjects(ProductReview::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    throw error
+                }
+        )
+    }
+
+    fun observeCart(userId: String): Flow<List<CloudCartItem>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
+        val path = "users/$uid/cart"
+        emitAll(
+            userRoot(uid).collection("cart")
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(CloudCartItem::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { it.productId.isNotBlank() && it.quantity > 0L }
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
@@ -191,19 +214,7 @@ class MerchantRepository(
             if (existingDiscounts.isEmpty) {
                 DefaultCatalogSeed.defaultDiscounts.forEach { disc ->
                     val discRef = userRoot(uid).collection("discounts").document(disc.id)
-                    batch.set(
-                        discRef,
-                        mapOf(
-                            "userId" to uid,
-                            "code" to disc.code,
-                            "discountType" to disc.discountType,
-                            "value" to disc.value,
-                            "minAmount" to disc.minAmount,
-                            "active" to disc.active,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+                    batch.set(discRef, buildDiscountCreateMap(uid, disc))
                 }
             }
             val existingReviews = userRoot(uid).collection("reviews").limit(1).get().await()
@@ -578,28 +589,65 @@ class MerchantRepository(
         return try {
             val uid = requireUserId()
             check(uid == userId)
-            val cleanCode = discount.code.trim().uppercase().take(30)
+            val cleanCode = normalizeCouponCode(discount.code)
             require(cleanCode.length >= 2) { "El código debe tener al menos 2 caracteres." }
+            val existingDocs = userRoot(uid).collection("discounts").get().await()
+            val duplicate = existingDocs.documents.any { doc ->
+                doc.getString("code")?.trim()?.uppercase() == cleanCode
+            }
+            require(!duplicate) { "Ya existe un cupón con el código $cleanCode." }
             val docId = "d_${System.currentTimeMillis()}"
             val ref = userRoot(uid).collection("discounts").document(docId)
             path = ref.path
-            ref.set(
-                mapOf(
-                    "userId" to uid,
-                    "code" to cleanCode,
-                    "discountType" to DiscountType.fromWire(discount.discountType).wireValue,
-                    "value" to discount.value.coerceAtLeast(0L),
-                    "minAmount" to discount.minAmount.coerceAtLeast(0L),
-                    "active" to discount.active,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            ref.set(buildDiscountCreateMap(uid, discount.copy(code = cleanCode))).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateDiscount(userId: String, discount: Discount): Result<Unit> {
+        val path = "users/$userId/discounts/${discount.id}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(discount.id.isNotBlank()) { "El ID del cupón no puede estar vacío." }
+            val cleanCode = normalizeCouponCode(discount.code)
+            require(cleanCode.length >= 2) { "El código debe tener al menos 2 caracteres." }
+            val existingDocs = userRoot(uid).collection("discounts").get().await()
+            val duplicate = existingDocs.documents.any { doc ->
+                doc.id != discount.id && doc.getString("code")?.trim()?.uppercase() == cleanCode
+            }
+            require(!duplicate) { "Ya existe otro cupón con el código $cleanCode." }
+            val type = DiscountType.fromWire(discount.discountType)
+            val safeValue = when (type) {
+                DiscountType.PERCENT -> discount.value.coerceIn(1L, 100L)
+                DiscountType.FIXED -> discount.value.coerceAtLeast(1L)
+            }
+            val cleanExp = sanitizeIsoDateOrNull(discount.expiresAt)
+            val cleanLimit = discount.usageLimit?.takeIf { it >= 1L }
+            val updates = mutableMapOf<String, Any>(
+                "code" to cleanCode,
+                "discountType" to type.wireValue,
+                "value" to safeValue,
+                "minAmount" to discount.minAmount.coerceAtLeast(0L),
+                "active" to discount.active,
+                "description" to discount.description.trim().take(140),
+                "showInCart" to discount.showInCart,
+                "usedCount" to discount.usedCount.coerceAtLeast(0L),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            updates["expiresAt"] = cleanExp ?: FieldValue.delete()
+            updates["usageLimit"] = cleanLimit ?: FieldValue.delete()
+            userRoot(uid).collection("discounts").document(discount.id).update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -613,6 +661,35 @@ class MerchantRepository(
             userRoot(uid).collection("discounts").document(discountId).update(
                 mapOf(
                     "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun incrementDiscountUsage(userId: String, rawCode: String): Result<Unit> {
+        val cleanCode = normalizeCouponCode(rawCode)
+        if (cleanCode.isBlank()) return Result.success(Unit)
+        var path = "users/$userId/discounts"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val snap = userRoot(uid).collection("discounts")
+                .whereEqualTo("code", cleanCode)
+                .limit(1)
+                .get()
+                .await()
+            val doc = snap.documents.firstOrNull() ?: return Result.success(Unit)
+            path = doc.reference.path
+            doc.reference.update(
+                mapOf(
+                    "usedCount" to FieldValue.increment(1L),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -690,6 +767,137 @@ class MerchantRepository(
         }
     }
 
+    suspend fun setCartItemQuantity(userId: String, productId: String, quantity: Int): Result<Unit> {
+        val cleanId = productId.trim().take(128)
+        if (quantity <= 0) return removeCartItem(userId, cleanId)
+        val path = "users/$userId/cart/$cleanId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(cleanId.matches(VALID_ID_REGEX)) { "ID de producto inválido para carrito." }
+            val safeQty = quantity.toLong().coerceIn(1L, 999L)
+            val ref = userRoot(uid).collection("cart").document(cleanId)
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                if (snap.exists()) {
+                    tx.update(
+                        ref,
+                        mapOf(
+                            "quantity" to safeQty,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    tx.set(
+                        ref,
+                        mapOf(
+                            "userId" to uid,
+                            "productId" to cleanId,
+                            "quantity" to safeQty,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeCartItem(userId: String, productId: String): Result<Unit> {
+        val cleanId = productId.trim().take(128)
+        val path = "users/$userId/cart/$cleanId"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            require(cleanId.matches(VALID_ID_REGEX)) { "ID de producto inválido para quitar del carrito." }
+            userRoot(uid).collection("cart").document(cleanId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearCart(userId: String): Result<Unit> {
+        val path = "users/$userId/cart"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val docs = userRoot(uid).collection("cart").get().await()
+            if (!docs.isEmpty) {
+                val batch = db.batch()
+                docs.documents.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun mergeGuestCartToCloud(userId: String, guestCart: Map<String, Int>): Result<Unit> {
+        val validEntries = guestCart.entries
+            .map { it.key.trim().take(128) to it.value }
+            .filter { (id, qty) -> id.matches(VALID_ID_REGEX) && qty > 0 }
+        if (validEntries.isEmpty()) return Result.success(Unit)
+        val path = "users/$userId/cart"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            db.runTransaction { tx ->
+                val refs = validEntries.map { (id, qty) ->
+                    userRoot(uid).collection("cart").document(id) to Pair(id, qty)
+                }
+                val snaps = refs.map { (ref, _) -> tx.get(ref) }
+                refs.forEachIndexed { idx, (ref, pair) ->
+                    val (productId, localQty) = pair
+                    val snap = snaps[idx]
+                    val existingQty = snap.getLong("quantity") ?: 0L
+                    val mergedQty = maxOf(existingQty, localQty.toLong()).coerceIn(1L, 999L)
+                    if (snap.exists()) {
+                        if (mergedQty != existingQty) {
+                            tx.update(
+                                ref,
+                                mapOf(
+                                    "quantity" to mergedQty,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    } else {
+                        tx.set(
+                            ref,
+                            mapOf(
+                                "userId" to uid,
+                                "productId" to productId,
+                                "quantity" to mergedQty,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun buildReviewCreateMap(uid: String, review: ProductReview): Map<String, Any> {
         val cleanDate = review.date.trim().take(10).let { if (it.length == 10) it else todayIsoDate() }
         return mapOf(
@@ -703,6 +911,37 @@ class MerchantRepository(
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
+    }
+
+    private fun buildDiscountCreateMap(uid: String, discount: Discount): Map<String, Any> {
+        val type = DiscountType.fromWire(discount.discountType)
+        val safeValue = when (type) {
+            DiscountType.PERCENT -> discount.value.coerceIn(1L, 100L)
+            DiscountType.FIXED -> discount.value.coerceAtLeast(1L)
+        }
+        return mapOf(
+            "userId" to uid,
+            "code" to normalizeCouponCode(discount.code),
+            "discountType" to type.wireValue,
+            "value" to safeValue,
+            "minAmount" to discount.minAmount.coerceAtLeast(0L),
+            "active" to discount.active,
+            "description" to discount.description.trim().take(140),
+            "expiresAt" to sanitizeIsoDateOrNull(discount.expiresAt),
+            "usageLimit" to discount.usageLimit?.takeIf { it >= 1L },
+            "usedCount" to discount.usedCount.coerceAtLeast(0L),
+            "showInCart" to discount.showInCart,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null }.mapValues { it.value!! }
+    }
+
+    private fun normalizeCouponCode(raw: String): String =
+        raw.trim().uppercase().replace(" ", "").take(30)
+
+    private fun sanitizeIsoDateOrNull(raw: String?): String? {
+        val trimmed = raw?.trim()?.take(10) ?: return null
+        return if (ISO_DATE_REGEX.matches(trimmed)) trimmed else null
     }
 
     private fun buildProductCreateMap(uid: String, product: Product): Map<String, Any> {
@@ -737,5 +976,10 @@ class MerchantRepository(
         if (exceptionToLog != null && auth.currentUser?.uid == uid) {
             handleFirestoreError(exceptionToLog, op, path)
         }
+    }
+
+    private companion object {
+        val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]+$")
+        val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     }
 }

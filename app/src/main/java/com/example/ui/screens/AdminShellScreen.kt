@@ -67,6 +67,7 @@ import com.example.data.model.SaleStatus
 import com.example.data.model.StoreConfig
 import com.example.ui.state.AdminDashboardMetrics
 import com.example.ui.state.AdminPeriod
+import com.example.ui.state.CommerceRealtimeState
 import com.example.ui.state.UiState
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.ui.theme.ThemePreference
@@ -87,6 +88,7 @@ fun AdminShellScreen(
     expensesState: UiState<List<Expense>>,
     discountsState: UiState<List<Discount>>,
     reviewsState: UiState<List<ProductReview>>,
+    realtimeState: CommerceRealtimeState = CommerceRealtimeState(),
     metrics: AdminDashboardMetrics,
     selectedPeriod: AdminPeriod,
     themePreference: ThemePreference,
@@ -112,6 +114,7 @@ fun AdminShellScreen(
     onAddExpense: (Expense) -> Unit,
     onDeleteExpense: (String) -> Unit,
     onAddDiscount: (Discount) -> Unit,
+    onUpdateDiscount: (Discount) -> Unit,
     onToggleDiscount: (String, Boolean) -> Unit,
     onDeleteDiscount: (String) -> Unit,
     onRetrySync: () -> Unit = {},
@@ -179,7 +182,7 @@ fun AdminShellScreen(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = "Sincronizando productos, ventas y gastos…",
+                                        text = "Sincronizando productos, carrito, ventas y gastos…",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -192,7 +195,7 @@ fun AdminShellScreen(
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = "Firestore en vivo · ${prods.size} prod · ${salesList.size} ventas · ${expList.size} gastos",
+                                        text = "Firestore en vivo · ${prods.size} prod · ${realtimeState.cartUnitsCount} carrito · ${salesList.size} ventas · ${expList.size} gastos",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -382,6 +385,7 @@ fun AdminShellScreen(
                     AdminSection.DESCUENTOS -> AdminDiscountsTab(
                         discounts = discList,
                         onAddDiscount = onAddDiscount,
+                        onUpdateDiscount = onUpdateDiscount,
                         onToggleDiscount = onToggleDiscount,
                         onDeleteDiscount = onDeleteDiscount
                     )

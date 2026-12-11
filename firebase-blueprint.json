@@ -130,15 +130,20 @@
     },
     "Discount": {
       "title": "Discount",
-      "description": "Promotional coupon code for checkout.",
+      "description": "Configurable promotional coupon code for checkout.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
         "code": { "type": "string", "description": "Uppercase promo code." },
-        "discountType": { "type": "string", "enum": ["percent", "fixed"], "description": "Percentage or fixed COP amount." },
+        "discountType": { "type": "string", "enum": ["percent", "fixed"], "description": "Percentage (1-100) or fixed COP amount." },
         "value": { "type": "integer", "description": "Discount magnitude." },
         "minAmount": { "type": "integer", "description": "Minimum subtotal required." },
         "active": { "type": "boolean", "description": "Whether the coupon is active." },
+        "description": { "type": "string", "description": "Optional promotional label shown in cart." },
+        "expiresAt": { "type": "string", "description": "Optional expiration ISO date YYYY-MM-DD." },
+        "usageLimit": { "type": "integer", "description": "Optional maximum total redemptions allowed." },
+        "usedCount": { "type": "integer", "description": "Total redemptions recorded." },
+        "showInCart": { "type": "boolean", "description": "Whether the coupon is suggested as a quick-apply chip in the cart." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
       },
@@ -179,6 +184,25 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CartItem": {
+      "title": "CartItem",
+      "description": "Real-time shopping cart line item scoped to the authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "productId": { "type": "string", "description": "Catalog product ID." },
+        "quantity": { "type": "integer", "description": "Requested units (1 to 999)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "productId",
+        "quantity",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -205,6 +229,10 @@
     "/users/{userId}/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/ProductReview" },
       "description": "Customer product ratings and reviews scoped to owner userId."
+    },
+    "/users/{userId}/cart/{cartItemId}": {
+      "schema": { "$ref": "#/entities/CartItem" },
+      "description": "Authenticated user real-time shopping cart items scoped to owner userId."
     }
   }
 }

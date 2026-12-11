@@ -258,3 +258,182 @@ test("Product reviews: owner CRUD, rating bounds, ghost-field and cross-user rej
     aliceDb.collection("users").doc(ALICE_UID).collection("reviews").doc("r_1").delete()
   );
 });
+
+test("Cart items: owner CRUD, quantity bounds, immutable productId, and cross-user isolation", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("cart").get());
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("p1").set({
+      userId: ALICE_UID,
+      productId: "p1",
+      quantity: 2,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("p1").update({
+      quantity: 4,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject quantity < 1 or > 999
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("p1").update({
+      quantity: 0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("p2").set({
+      userId: ALICE_UID,
+      productId: "p2",
+      quantity: 1000,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject mismatched productId or ghost id field
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("p2").set({
+      userId: ALICE_UID,
+      productId: "p3",
+      quantity: 1,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("p2").set({
+      id: "p2",
+      userId: ALICE_UID,
+      productId: "p2",
+      quantity: 1,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cross-user isolation
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("cart").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("cart").doc("p1").delete());
+
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("cart").doc("p1").delete()
+  );
+});
+
+test("Discounts: configurable fields, percent<=100 check, usage increment, optional field deletion, and isolation", async () => {
+  const rulesUnitPaths = [require.resolve("@firebase/rules-unit-testing")];
+  const fb = require(require.resolve("firebase/compat/app", { paths: rulesUnitPaths })).default;
+  require(require.resolve("firebase/compat/firestore", { paths: rulesUnitPaths }));
+  const { FieldValue } = fb.firestore;
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("discounts").get());
+
+  // Valid configurable coupon create
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_vip").set({
+      userId: ALICE_UID,
+      code: "VIP20",
+      discountType: "percent",
+      value: 20,
+      minAmount: 80000,
+      active: true,
+      description: "20% en compras mayores a $80.000",
+      expiresAt: "2027-12-31",
+      usageLimit: 50,
+      usedCount: 0,
+      showInCart: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Increment usage count and update description
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_vip").update({
+      usedCount: FieldValue.increment(1),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Clear optional expiresAt and usageLimit
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_vip").update({
+      expiresAt: FieldValue.delete(),
+      usageLimit: FieldValue.delete(),
+      showInCart: false,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject percent > 100
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_bad_pct").set({
+      userId: ALICE_UID,
+      code: "OVER100",
+      discountType: "percent",
+      value: 105,
+      minAmount: 0,
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject invalid expiration format
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_bad_date").set({
+      userId: ALICE_UID,
+      code: "BADDATE",
+      discountType: "fixed",
+      value: 10000,
+      minAmount: 0,
+      active: true,
+      expiresAt: "12/31/2027",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject ghost id field
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_ghost").set({
+      id: "d_ghost",
+      userId: ALICE_UID,
+      code: "GHOST10",
+      discountType: "percent",
+      value: 10,
+      minAmount: 0,
+      active: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Cross-user isolation
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("discounts").get());
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_vip").update({
+      active: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("discounts").doc("d_vip").delete()
+  );
+});
+

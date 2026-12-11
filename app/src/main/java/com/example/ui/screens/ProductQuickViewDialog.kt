@@ -37,16 +37,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -65,8 +71,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -83,8 +91,10 @@ import com.example.ui.components.ProductMediaBox
 import com.example.ui.components.ProductReviewsSection
 import com.example.ui.components.ProductStatusBadge
 import com.example.ui.theme.LocalTendenciaColors
+import com.example.util.buildProductShareUrl
 import com.example.util.formatCop
 import com.example.util.shareProduct
+import com.example.util.shareProductToWhatsApp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -97,6 +107,8 @@ fun ProductQuickViewDialog(
     reviews: List<ProductReview>,
     isFavorite: Boolean,
     defaultAuthorName: String,
+    storeName: String = "Tendencia Shop",
+    onLinkCopied: () -> Unit = {},
     onToggleFavorite: () -> Unit,
     onSubmitReview: (authorName: String, rating: Int, comment: String) -> Boolean,
     onDismiss: () -> Unit,
@@ -104,6 +116,7 @@ fun ProductQuickViewDialog(
     onSelectProduct: (Product) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val ext = LocalTendenciaColors.current
     val scope = rememberCoroutineScope()
 
@@ -147,7 +160,21 @@ fun ProductQuickViewDialog(
                     val scrollState = rememberScrollState()
                     var qty by remember(activeProduct.id) { mutableIntStateOf(1) }
                     var justAdded by remember(activeProduct.id) { mutableStateOf(false) }
+                    var shareMenuExpanded by remember(activeProduct.id) { mutableStateOf(false) }
+                    var linkCopied by remember(activeProduct.id) { mutableStateOf(false) }
                     var reviewsOffsetY by remember(activeProduct.id) { mutableIntStateOf(0) }
+                    val shareUrl = remember(activeProduct.id, activeProduct.name, storeName) {
+                        buildProductShareUrl(activeProduct, storeName)
+                    }
+                    val copyShareUrl: () -> Unit = {
+                        clipboard.setText(AnnotatedString(shareUrl))
+                        onLinkCopied()
+                        linkCopied = true
+                        scope.launch {
+                            delay(1500L)
+                            linkCopied = false
+                        }
+                    }
 
                     val ratingSummary = remember(reviews) { ProductRatingSummary.fromReviews(reviews) }
                     val related = remember(activeProduct.id, allProducts) {
@@ -199,16 +226,64 @@ fun ProductQuickViewDialog(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                IconButton(
-                                    onClick = { shareProduct(context, activeProduct) },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("quick_view_share_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Share,
-                                        contentDescription = "Compartir producto"
-                                    )
+                                Box {
+                                    IconButton(
+                                        onClick = { shareMenuExpanded = true },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("quick_view_share_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Share,
+                                            contentDescription = "Opciones para compartir producto"
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = shareMenuExpanded,
+                                        onDismissRequest = { shareMenuExpanded = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Compartir por WhatsApp") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.Chat,
+                                                    contentDescription = null,
+                                                    tint = ext.whatsapp
+                                                )
+                                            },
+                                            onClick = {
+                                                shareMenuExpanded = false
+                                                shareProductToWhatsApp(context, activeProduct, storeName)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Compartir en redes sociales") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Share,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            },
+                                            onClick = {
+                                                shareMenuExpanded = false
+                                                shareProduct(context, activeProduct, storeName)
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Copiar enlace del artículo") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.ContentCopy,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                shareMenuExpanded = false
+                                                copyShareUrl()
+                                            }
+                                        )
+                                    }
                                 }
                                 AnimatedFavoriteButton(
                                     isFavorite = isFavorite,
@@ -410,6 +485,109 @@ fun ProductQuickViewDialog(
                                                     "Agregar · ${formatCop(activeProduct.price * qty)}"
                                                 },
                                                 style = MaterialTheme.typography.labelLarge
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.background,
+                                border = BorderStroke(1.dp, ext.cardBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("quick_view_share_bar")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Compartir enlace del artículo",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (linkCopied) "¡Enlace copiado!" else shareUrl.removePrefix("https://"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (linkCopied) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.widthIn(max = 180.dp)
+                                        )
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Button(
+                                            onClick = { shareProductToWhatsApp(context, activeProduct, storeName) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = ext.whatsapp,
+                                                contentColor = Color.White
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("quick_view_share_whatsapp_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.Chat,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "WhatsApp",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { shareProduct(context, activeProduct, storeName) },
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(48.dp)
+                                                .testTag("quick_view_share_social_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Share,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = "Redes",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1
+                                            )
+                                        }
+
+                                        OutlinedIconButton(
+                                            onClick = copyShareUrl,
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(
+                                                width = 1.dp,
+                                                color = if (linkCopied) ext.success else ext.cardBorder
+                                            ),
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("quick_view_copy_link_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = if (linkCopied) Icons.Filled.Check else Icons.Filled.Link,
+                                                contentDescription = "Copiar enlace del artículo",
+                                                tint = if (linkCopied) ext.success else MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                     }

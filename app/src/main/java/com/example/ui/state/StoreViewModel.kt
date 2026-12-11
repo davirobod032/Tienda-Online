@@ -9,10 +9,12 @@ import com.example.data.model.Discount
 import com.example.data.model.DiscountType
 import com.example.data.model.LastOrder
 import com.example.data.model.OrderLineSnapshot
+import com.example.data.model.OrderStatusAlert
 import com.example.data.model.Product
 import com.example.data.model.ProductRatingSummary
 import com.example.data.model.ProductReview
 import com.example.data.model.Sale
+import com.example.data.model.SaleStatus
 import com.example.data.model.StoreConfig
 import com.example.ui.theme.ThemePreference
 import com.example.util.formatCop
@@ -24,6 +26,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.Normalizer
@@ -50,7 +53,10 @@ data class CartSummary(
     val costTotal: Long = 0L,
     val discountAmount: Long = 0L,
     val appliedCode: String? = null,
+    val appliedDiscountDescription: String = "",
     val discountMinUnmet: Boolean = false,
+    val discountMinRequired: Long = 0L,
+    val discountMissingAmount: Long = 0L,
     val shippingCost: Long = 0L,
     val isFreeShipping: Boolean = false,
     val freeShippingRemaining: Long = 0L,
@@ -70,8 +76,16 @@ class StoreViewModel(
     private val _discounts = MutableStateFlow(DefaultCatalogSeed.defaultDiscounts)
     val discounts: StateFlow<List<Discount>> = _discounts.asStateFlow()
 
+    val availableCartCoupons: StateFlow<List<Discount>> = _discounts
+        .map { list ->
+            val today = todayIsoDate()
+            list.filter { it.showInCart && it.checkRedeemable(today) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private val _cloudReviews = MutableStateFlow<List<ProductReview>?>(null)
     private val _liveSales = MutableStateFlow<List<Sale>?>(null)
+    private val _cloudCart = MutableStateFlow<Map<String, Int>?>(null)
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -94,6 +108,11 @@ class StoreViewModel(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
 
+    private val _orderStatusNotifications = MutableSharedFlow<OrderStatusAlert>(extraBufferCapacity = 8)
+    val orderStatusNotifications = _orderStatusNotifications.asSharedFlow()
+
+    private val notifiedOrderTransitions = mutableMapOf<String, SaleStatus>()
+
     val themePreference: StateFlow<ThemePreference> = prefs.themePreference
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), ThemePreference.SYSTEM)
 
@@ -103,8 +122,83 @@ class StoreViewModel(
     val lowStockAlertsEnabled: StateFlow<Boolean> = prefs.lowStockAlertsEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
-    val cartMap: StateFlow<Map<String, Int>> = prefs.cart
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
+    val orderAlertsEnabled: StateFlow<Boolean> = prefs.orderAlertsEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+
+    val orderStatusAlerts: StateFlow<List<OrderStatusAlert>> = prefs.orderStatusAlerts
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val unreadOrderAlertsCount: StateFlow<Int> = orderStatusAlerts
+        .map { list -> list.count { !it.read } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    init {
+        observeOrderStatusTransitions()
+    }
+
+    private fun observeOrderStatusTransitions() {
+        viewModelScope.launch {
+            combine(prefs.orderHistory, _liveSales) { localOrders, liveSales ->
+                if (liveSales.isNullOrEmpty() || localOrders.isEmpty()) {
+                    emptyList()
+                } else {
+                    localOrders.mapNotNull { order ->
+                        val matched = liveSales.firstOrNull {
+                            it.tracking.isNotBlank() && it.tracking.equals(order.code, ignoreCase = true)
+                        } ?: return@mapNotNull null
+                        val nextStatus = matched.statusEnum
+                        val codeKey = order.code.trim().uppercase()
+                        if (nextStatus != order.status && notifiedOrderTransitions[codeKey] != nextStatus) {
+                            Triple(order, matched, nextStatus)
+                        } else {
+                            null
+                        }
+                    }
+                }
+            }.collect { transitions ->
+                if (transitions.isEmpty()) return@collect
+                val now = System.currentTimeMillis()
+                val statusUpdates = mutableMapOf<String, SaleStatus>()
+                val newAlerts = mutableListOf<OrderStatusAlert>()
+
+                transitions.forEachIndexed { idx, (order, matchedSale, nextStatus) ->
+                    val codeKey = order.code.trim().uppercase()
+                    notifiedOrderTransitions[codeKey] = nextStatus
+                    statusUpdates[codeKey] = nextStatus
+
+                    val itemLabel = order.items.firstOrNull()?.let { firstItem ->
+                        if (order.items.size > 1) {
+                            "${firstItem.productName} +${order.items.size - 1}"
+                        } else {
+                            firstItem.productName
+                        }
+                    } ?: matchedSale.productName
+
+                    val alert = OrderStatusAlert(
+                        id = "${codeKey}_${nextStatus.wireValue}_${now + idx}",
+                        orderCode = order.code.trim().uppercase(),
+                        customerName = order.name.ifBlank { matchedSale.customer },
+                        itemSummary = itemLabel,
+                        total = if (order.total > 0L) order.total else matchedSale.total,
+                        previousStatus = order.status.wireValue,
+                        newStatus = nextStatus.wireValue,
+                        date = todayIsoDate(),
+                        timestampMillis = now + idx,
+                        read = false
+                    )
+                    newAlerts.add(alert)
+                }
+
+                prefs.updateStoredOrdersStatus(statusUpdates)
+                prefs.appendOrderStatusAlerts(newAlerts)
+                newAlerts.forEach { _orderStatusNotifications.tryEmit(it) }
+            }
+        }
+    }
+
+    val cartMap: StateFlow<Map<String, Int>> = combine(prefs.cart, _cloudCart) { local, cloud ->
+        cloud ?: local
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyMap())
 
     val favorites: StateFlow<Set<String>> = prefs.favorites
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
@@ -267,19 +361,26 @@ class StoreViewModel(
         val costTotal = items.sumOf { it.lineCost }
         val totalCount = items.sumOf { it.quantity }
 
+        val today = todayIsoDate()
         val activeDiscount = code?.let { c ->
-            discountsList.firstOrNull { it.code.equals(c, ignoreCase = true) && it.active }
+            discountsList.firstOrNull {
+                it.code.equals(c, ignoreCase = true) && it.checkRedeemable(today)
+            }
         }
         var discountAmount = 0L
         var minUnmet = false
+        var minRequired = 0L
+        var missingAmount = 0L
         if (activeDiscount != null && subtotal > 0L) {
             if (subtotal >= activeDiscount.minAmount) {
                 discountAmount = when (activeDiscount.typeEnum) {
-                    DiscountType.PERCENT -> ((subtotal * activeDiscount.value) / 100.0).toLong()
+                    DiscountType.PERCENT -> ((subtotal * activeDiscount.value.coerceIn(1L, 100L)) / 100.0).toLong()
                     DiscountType.FIXED -> minOf(activeDiscount.value, subtotal)
                 }
             } else {
                 minUnmet = true
+                minRequired = activeDiscount.minAmount
+                missingAmount = (activeDiscount.minAmount - subtotal).coerceAtLeast(0L)
             }
         }
 
@@ -301,7 +402,10 @@ class StoreViewModel(
             costTotal = costTotal,
             discountAmount = discountAmount,
             appliedCode = activeDiscount?.code,
+            appliedDiscountDescription = activeDiscount?.description.orEmpty(),
             discountMinUnmet = minUnmet,
+            discountMinRequired = minRequired,
+            discountMissingAmount = missingAmount,
             shippingCost = shipping,
             isFreeShipping = isFreeShipping,
             freeShippingRemaining = remainingForFree,
@@ -314,13 +418,15 @@ class StoreViewModel(
         products: List<Product>?,
         discounts: List<Discount>?,
         reviews: List<ProductReview>? = null,
-        sales: List<Sale>? = null
+        sales: List<Sale>? = null,
+        cloudCart: Map<String, Int>? = null
     ) {
         if (config != null) _storeConfig.value = config
         if (products != null) _products.value = products
         if (discounts != null) _discounts.value = discounts
         if (reviews != null) _cloudReviews.value = reviews
         if (sales != null) _liveSales.value = sales
+        if (cloudCart != null) _cloudCart.value = cloudCart
     }
 
     fun resetToDefaultSeed() {
@@ -329,6 +435,8 @@ class StoreViewModel(
         _discounts.value = DefaultCatalogSeed.defaultDiscounts
         _cloudReviews.value = null
         _liveSales.value = null
+        _cloudCart.value = null
+        notifiedOrderTransitions.clear()
     }
 
     fun onSearchChange(query: String) {
@@ -383,6 +491,22 @@ class StoreViewModel(
         viewModelScope.launch { prefs.setLowStockAlertsEnabled(enabled) }
     }
 
+    fun setOrderAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch { prefs.setOrderAlertsEnabled(enabled) }
+    }
+
+    fun markOrderAlertRead(orderCode: String) {
+        viewModelScope.launch { prefs.markOrderAlertRead(orderCode) }
+    }
+
+    fun markAllOrderAlertsRead() {
+        viewModelScope.launch { prefs.markAllOrderAlertsRead() }
+    }
+
+    fun clearOrderStatusAlerts() {
+        viewModelScope.launch { prefs.clearOrderStatusAlerts() }
+    }
+
     fun toggleFavorite(productId: String) {
         viewModelScope.launch {
             val wasFav = favorites.value.contains(productId)
@@ -424,21 +548,35 @@ class StoreViewModel(
     }
 
     fun applyDiscountCode(rawCode: String) {
-        val normalized = rawCode.trim().uppercase()
+        val normalized = rawCode.trim().uppercase().replace(" ", "")
         if (normalized.isBlank()) {
             _messages.tryEmit("Ingresa un código de descuento")
             return
         }
         val match = _discounts.value.firstOrNull {
-            it.code.equals(normalized, ignoreCase = true) && it.active
+            it.code.equals(normalized, ignoreCase = true)
         }
         if (match == null) {
-            _messages.tryEmit("Código inválido o inactivo")
+            _messages.tryEmit("Cupón \"$normalized\" no encontrado")
+            return
+        }
+        if (!match.active) {
+            _messages.tryEmit("El cupón ${match.code} está pausado")
+            return
+        }
+        val today = todayIsoDate()
+        if (match.checkExpired(today)) {
+            _messages.tryEmit("El cupón ${match.code} expiró el ${match.expiresAt}")
+            return
+        }
+        if (match.checkUsageExhausted()) {
+            _messages.tryEmit("El cupón ${match.code} agotó su límite de usos")
             return
         }
         val sub = cartSummary.value.subtotal
         if (sub < match.minAmount) {
-            _messages.tryEmit("Compra mínima de ${formatCop(match.minAmount)} para este cupón")
+            val missing = (match.minAmount - sub).coerceAtLeast(0L)
+            _messages.tryEmit("Te faltan ${formatCop(missing)} para usar ${match.code} (mín. ${formatCop(match.minAmount)})")
             return
         }
         _appliedCode.value = match.code
@@ -450,6 +588,7 @@ class StoreViewModel(
     }
 
     fun completeOrder(order: LastOrder) {
+        notifiedOrderTransitions.remove(order.code.trim().uppercase())
         viewModelScope.launch {
             prefs.saveLastOrder(order)
             prefs.saveCart(emptyMap())

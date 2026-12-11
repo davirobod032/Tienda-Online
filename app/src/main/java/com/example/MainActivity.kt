@@ -61,8 +61,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -118,12 +120,13 @@ import com.example.ui.screens.CustomerOrdersScreen
 import com.example.ui.screens.OrderConfirmationDialog
 import com.example.ui.screens.ProductQuickViewDialog
 import com.example.ui.screens.StorefrontScreen
-import com.example.ui.state.AdminViewModel
+import com.example.ui.state.CommerceFirestoreViewModel
 import com.example.ui.state.StoreViewModel
 import com.example.ui.state.UiState
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.ui.theme.TendenciaShopTheme
 import com.example.ui.theme.ThemePreference
+import com.example.util.OrderNotificationHelper
 import com.example.util.StockNotificationHelper
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseApp
@@ -140,14 +143,15 @@ private enum class AppDestination {
 
 class MainActivity : ComponentActivity() {
     private var openAdminFromNotification by mutableStateOf(false)
+    private var openOrdersFromNotification by mutableStateOf(false)
+    private var openOrderCodeFromNotification by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         StockNotificationHelper.ensureLowStockChannel(applicationContext)
-        if (intent?.getBooleanExtra(StockNotificationHelper.EXTRA_OPEN_ADMIN, false) == true) {
-            openAdminFromNotification = true
-        }
+        OrderNotificationHelper.ensureOrderStatusChannel(applicationContext)
+        consumeNotificationIntent(intent)
 
         if (FirebaseApp.getApps(applicationContext).isEmpty()) {
             FirebaseApp.initializeApp(applicationContext)
@@ -175,7 +179,13 @@ class MainActivity : ComponentActivity() {
                     prefsRepository = prefsRepository,
                     themePref = themePref,
                     openAdminTrigger = openAdminFromNotification,
-                    onConsumeOpenAdminTrigger = { openAdminFromNotification = false }
+                    onConsumeOpenAdminTrigger = { openAdminFromNotification = false },
+                    openOrdersTrigger = openOrdersFromNotification,
+                    openOrderCodeTrigger = openOrderCodeFromNotification,
+                    onConsumeOpenOrdersTrigger = {
+                        openOrdersFromNotification = false
+                        openOrderCodeFromNotification = null
+                    }
                 )
             }
         }
@@ -184,8 +194,17 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        consumeNotificationIntent(intent)
+    }
+
+    private fun consumeNotificationIntent(intent: Intent?) {
+        if (intent == null) return
         if (intent.getBooleanExtra(StockNotificationHelper.EXTRA_OPEN_ADMIN, false)) {
             openAdminFromNotification = true
+        }
+        if (intent.getBooleanExtra(OrderNotificationHelper.EXTRA_OPEN_ORDERS, false)) {
+            openOrdersFromNotification = true
+            openOrderCodeFromNotification = intent.getStringExtra(OrderNotificationHelper.EXTRA_ORDER_CODE)
         }
     }
 }
@@ -199,7 +218,10 @@ private fun TendenciaShopApp(
     prefsRepository: LocalPrefsRepository,
     themePref: ThemePreference,
     openAdminTrigger: Boolean,
-    onConsumeOpenAdminTrigger: () -> Unit
+    onConsumeOpenAdminTrigger: () -> Unit,
+    openOrdersTrigger: Boolean,
+    openOrderCodeTrigger: String?,
+    onConsumeOpenOrdersTrigger: () -> Unit
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -242,7 +264,11 @@ private fun TendenciaShopApp(
     val recentlyViewedIds by storeViewModel.recentlyViewedIds.collectAsStateWithLifecycle()
     val promoHidden by storeViewModel.promoHidden.collectAsStateWithLifecycle()
     val lowStockAlertsEnabled by storeViewModel.lowStockAlertsEnabled.collectAsStateWithLifecycle()
+    val orderAlertsEnabled by storeViewModel.orderAlertsEnabled.collectAsStateWithLifecycle()
+    val orderStatusAlerts by storeViewModel.orderStatusAlerts.collectAsStateWithLifecycle()
+    val unreadOrderAlertsCount by storeViewModel.unreadOrderAlertsCount.collectAsStateWithLifecycle()
     val cartSummary by storeViewModel.cartSummary.collectAsStateWithLifecycle()
+    val availableCartCoupons by storeViewModel.availableCartCoupons.collectAsStateWithLifecycle()
     val lastOrder by storeViewModel.lastOrder.collectAsStateWithLifecycle()
     val orderHistory by storeViewModel.orderHistory.collectAsStateWithLifecycle()
     val remoteTrackedOrders by storeViewModel.remoteTrackedOrders.collectAsStateWithLifecycle()
@@ -265,8 +291,9 @@ private fun TendenciaShopApp(
         hasNotificationPermission = granted || StockNotificationHelper.hasNotificationPermission(context)
         if (granted) {
             StockNotificationHelper.ensureLowStockChannel(context)
+            OrderNotificationHelper.ensureOrderStatusChannel(context)
             scope.launch {
-                snackbarHostState.showSnackbar("Notificaciones de inventario activadas ✓")
+                snackbarHostState.showSnackbar("Notificaciones activadas ✓")
             }
         } else {
             scope.launch {
@@ -281,18 +308,14 @@ private fun TendenciaShopApp(
     }
 
     var activeDestination by rememberSaveable { mutableStateOf(AppDestination.STORE) }
-    LaunchedEffect(openAdminTrigger) {
-        if (openAdminTrigger) {
-            activeDestination = AppDestination.ADMIN
-            onConsumeOpenAdminTrigger()
-        }
-    }
-
     val liveLowStockCount = remember(allProducts, storeConfig, currentUser) {
         if (currentUser == null) 0 else allProducts.count { it.stock != null && it.stock <= storeConfig.lowStock }
     }
     val activeOrdersCount = remember(orderHistory) {
         orderHistory.count { it.status == SaleStatus.PENDIENTE || it.status == SaleStatus.ENVIADO }
+    }
+    val ordersBadgeCount = remember(unreadOrderAlertsCount, activeOrdersCount) {
+        if (unreadOrderAlertsCount > 0) unreadOrderAlertsCount else activeOrdersCount
     }
 
     var selectedProductForDetail by remember { mutableStateOf<Product?>(null) }
@@ -300,11 +323,77 @@ private fun TendenciaShopApp(
     var showCheckoutSheet by remember { mutableStateOf(false) }
     var highlightedOrderCode by remember { mutableStateOf<String?>(null) }
     var confirmedOrder by remember { mutableStateOf<LastOrder?>(null) }
+
+    LaunchedEffect(openAdminTrigger) {
+        if (openAdminTrigger) {
+            activeDestination = AppDestination.ADMIN
+            onConsumeOpenAdminTrigger()
+        }
+    }
+    LaunchedEffect(openOrdersTrigger, openOrderCodeTrigger) {
+        if (openOrdersTrigger) {
+            showCartSheet = false
+            showCheckoutSheet = false
+            selectedProductForDetail = null
+            confirmedOrder = null
+            if (!openOrderCodeTrigger.isNullOrBlank()) {
+                highlightedOrderCode = openOrderCodeTrigger
+                storeViewModel.markOrderAlertRead(openOrderCodeTrigger)
+            }
+            activeDestination = AppDestination.ORDERS
+            onConsumeOpenOrdersTrigger()
+        }
+    }
+
+    val latestOrderAlertsEnabled by rememberUpdatedState(orderAlertsEnabled)
+    val latestHasOrderNotifPermission by rememberUpdatedState(hasNotificationPermission)
+    val latestStoreName by rememberUpdatedState(storeConfig.name)
+    LaunchedEffect(storeViewModel) {
+        storeViewModel.orderStatusNotifications.collect { alert ->
+            if (!latestOrderAlertsEnabled) return@collect
+            if (latestHasOrderNotifPermission) {
+                OrderNotificationHelper.notifyOrderStatusChange(
+                    context = context,
+                    alert = alert,
+                    storeName = latestStoreName
+                )
+            }
+            val prefix = when (alert.newStatusEnum) {
+                SaleStatus.PENDIENTE -> "🕒"
+                SaleStatus.ENVIADO -> "🚚"
+                SaleStatus.ENTREGADO -> "✅"
+                SaleStatus.CANCELADO -> "⚠️"
+            }
+            val result = snackbarHostState.showSnackbar(
+                message = "$prefix Pedido ${alert.orderCode}: ${alert.newStatusEnum.label}",
+                actionLabel = "Ver",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                showCartSheet = false
+                showCheckoutSheet = false
+                selectedProductForDetail = null
+                confirmedOrder = null
+                highlightedOrderCode = alert.orderCode
+                storeViewModel.markOrderAlertRead(alert.orderCode)
+                activeDestination = AppDestination.ORDERS
+            }
+        }
+    }
     var pendingWhatsAppOrderLogger by remember {
-        mutableStateOf<((String, String, List<com.example.data.model.CartItem>, Long, Long) -> Unit)?>(null)
+        mutableStateOf<((String, String, List<com.example.data.model.CartItem>, Long, Long, String?) -> Unit)?>(null)
     }
     var pendingCloudReviewSaver by remember {
         mutableStateOf<((com.example.data.model.ProductReview) -> Unit)?>(null)
+    }
+    var pendingCloudAddToCart by remember {
+        mutableStateOf<((Product, Int) -> Unit)?>(null)
+    }
+    var pendingCloudDecrementCart by remember {
+        mutableStateOf<((String) -> Unit)?>(null)
+    }
+    var pendingCloudRemoveCart by remember {
+        mutableStateOf<((String) -> Unit)?>(null)
     }
 
     if (activeDestination != AppDestination.STORE) {
@@ -485,8 +574,8 @@ private fun TendenciaShopApp(
                             icon = {
                                 BadgedBox(
                                     badge = {
-                                        if (activeOrdersCount > 0) {
-                                            Badge { Text(activeOrdersCount.toString()) }
+                                        if (ordersBadgeCount > 0) {
+                                            Badge { Text(ordersBadgeCount.toString()) }
                                         }
                                     }
                                 ) {
@@ -573,8 +662,8 @@ private fun TendenciaShopApp(
                             icon = {
                                 BadgedBox(
                                     badge = {
-                                        if (activeOrdersCount > 0) {
-                                            Badge { Text(activeOrdersCount.toString()) }
+                                        if (ordersBadgeCount > 0) {
+                                            Badge { Text(ordersBadgeCount.toString()) }
                                         }
                                     }
                                 ) {
@@ -621,40 +710,51 @@ private fun TendenciaShopApp(
                     val uid = currentUser?.uid
                     if (uid != null) {
                         key(uid) {
-                            val adminViewModel: AdminViewModel = viewModel(
+                            val commerceViewModel: CommerceFirestoreViewModel = viewModel(
                                 key = uid,
                                 factory = viewModelFactory {
-                                    initializer { AdminViewModel(merchantRepository, uid, prefsRepository) }
+                                    initializer { CommerceFirestoreViewModel(merchantRepository, uid, prefsRepository) }
                                 }
                             )
 
-                            val adminConfigState by adminViewModel.storeConfig.collectAsStateWithLifecycle()
-                            val adminProductsState by adminViewModel.products.collectAsStateWithLifecycle()
-                            val adminSalesState by adminViewModel.sales.collectAsStateWithLifecycle()
-                            val adminExpensesState by adminViewModel.expenses.collectAsStateWithLifecycle()
-                            val adminDiscountsState by adminViewModel.discounts.collectAsStateWithLifecycle()
-                            val adminReviewsState by adminViewModel.reviews.collectAsStateWithLifecycle()
-                            val metrics by adminViewModel.dashboardMetrics.collectAsStateWithLifecycle()
-                            val selectedPeriod by adminViewModel.selectedPeriod.collectAsStateWithLifecycle()
-                            val isPinUnlocked by adminViewModel.isPinUnlocked.collectAsStateWithLifecycle()
+                            val adminConfigState by commerceViewModel.storeConfig.collectAsStateWithLifecycle()
+                            val adminProductsState by commerceViewModel.products.collectAsStateWithLifecycle()
+                            val adminCartState by commerceViewModel.cart.collectAsStateWithLifecycle()
+                            val adminSalesState by commerceViewModel.sales.collectAsStateWithLifecycle()
+                            val adminExpensesState by commerceViewModel.expenses.collectAsStateWithLifecycle()
+                            val adminDiscountsState by commerceViewModel.discounts.collectAsStateWithLifecycle()
+                            val adminReviewsState by commerceViewModel.reviews.collectAsStateWithLifecycle()
+                            val realtimeState by commerceViewModel.realtimeState.collectAsStateWithLifecycle()
+                            val metrics by commerceViewModel.dashboardMetrics.collectAsStateWithLifecycle()
+                            val selectedPeriod by commerceViewModel.selectedPeriod.collectAsStateWithLifecycle()
+                            val isPinUnlocked by commerceViewModel.isPinUnlocked.collectAsStateWithLifecycle()
 
                             val latestAlertsEnabled by rememberUpdatedState(lowStockAlertsEnabled)
                             val latestHasPermission by rememberUpdatedState(hasNotificationPermission)
 
-                            LaunchedEffect(adminViewModel) {
-                                pendingWhatsAppOrderLogger = { code, name, items, total, cost ->
-                                    adminViewModel.logWhatsAppOrder(code, name, items, total, cost)
+                            LaunchedEffect(commerceViewModel) {
+                                pendingWhatsAppOrderLogger = { code, name, items, total, cost, appliedCode ->
+                                    commerceViewModel.logWhatsAppOrder(code, name, items, total, cost, appliedCode)
                                 }
                                 pendingCloudReviewSaver = { review ->
-                                    adminViewModel.addReview(review)
+                                    commerceViewModel.addReview(review)
                                 }
-                                adminViewModel.messages.collect { msg ->
+                                pendingCloudAddToCart = { product, qty ->
+                                    commerceViewModel.addToCart(product, qty)
+                                }
+                                pendingCloudDecrementCart = { productId ->
+                                    commerceViewModel.decrementCartItem(productId)
+                                }
+                                pendingCloudRemoveCart = { productId ->
+                                    commerceViewModel.removeCartItem(productId)
+                                }
+                                commerceViewModel.messages.collect { msg ->
                                     snackbarHostState.showSnackbar(msg)
                                 }
                             }
 
-                            LaunchedEffect(adminViewModel) {
-                                adminViewModel.lowStockAlerts.collect { event ->
+                            LaunchedEffect(commerceViewModel) {
+                                commerceViewModel.lowStockAlerts.collect { event ->
                                     if (event.allLowProducts.isEmpty()) {
                                         StockNotificationHelper.cancelLowStockNotifications(context)
                                     } else if (latestAlertsEnabled && event.newlyLowProducts.isNotEmpty()) {
@@ -681,14 +781,24 @@ private fun TendenciaShopApp(
                                 adminProductsState,
                                 adminDiscountsState,
                                 adminReviewsState,
-                                adminSalesState
+                                adminSalesState,
+                                adminCartState
                             ) {
                                 val cfg = (adminConfigState as? UiState.Success)?.data
                                 val prods = (adminProductsState as? UiState.Success)?.data
                                 val discs = (adminDiscountsState as? UiState.Success)?.data
                                 val revs = (adminReviewsState as? UiState.Success)?.data
                                 val salesList = (adminSalesState as? UiState.Success)?.data
-                                storeViewModel.syncLiveMerchantData(cfg, prods, discs, revs, salesList)
+                                val liveCartMap = (adminCartState as? UiState.Success)?.data
+                                    ?.associate { it.productId to it.quantity.toInt().coerceIn(1, 999) }
+                                storeViewModel.syncLiveMerchantData(
+                                    config = cfg,
+                                    products = prods,
+                                    discounts = discs,
+                                    reviews = revs,
+                                    sales = salesList,
+                                    cloudCart = liveCartMap
+                                )
                             }
 
                             AnimatedContent(
@@ -718,7 +828,7 @@ private fun TendenciaShopApp(
                                             onSortOrderChange = storeViewModel::onSortOrderChange,
                                             onClearFilters = storeViewModel::clearCatalogFilters,
                                             onToggleFavorite = storeViewModel::toggleFavorite,
-                                            onAddToCart = { storeViewModel.addToCart(it, 1) },
+                                            onAddToCart = { commerceViewModel.addToCart(it, 1) },
                                             onOpenProductDetail = { prod ->
                                                 storeViewModel.markViewed(prod.id)
                                                 selectedProductForDetail = prod
@@ -733,13 +843,42 @@ private fun TendenciaShopApp(
                                             storeConfig = storeConfig,
                                             orders = orderHistory,
                                             remoteTrackedOrders = remoteTrackedOrders,
+                                            orderAlertsEnabled = orderAlertsEnabled,
+                                            hasNotificationPermission = hasNotificationPermission,
+                                            orderStatusAlerts = orderStatusAlerts,
                                             highlightedCode = highlightedOrderCode,
                                             onConsumeHighlight = { highlightedOrderCode = null },
+                                            onToggleOrderAlerts = { enabled ->
+                                                storeViewModel.setOrderAlertsEnabled(enabled)
+                                                if (enabled && !hasNotificationPermission) {
+                                                    requestNotificationPermission()
+                                                }
+                                            },
+                                            onRequestNotificationPermission = requestNotificationPermission,
+                                            onTestOrderAlert = {
+                                                if (!hasNotificationPermission) {
+                                                    requestNotificationPermission()
+                                                } else {
+                                                    val sent = OrderNotificationHelper.notifyTestOrderAlert(
+                                                        context = context,
+                                                        latestOrder = orderHistory.firstOrNull(),
+                                                        storeName = storeConfig.name
+                                                    )
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            if (sent) "Alerta de prueba enviada ✓" else "Activa las notificaciones del sistema en Ajustes"
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onMarkAlertRead = storeViewModel::markOrderAlertRead,
+                                            onMarkAllAlertsRead = storeViewModel::markAllOrderAlertsRead,
+                                            onClearAlerts = storeViewModel::clearOrderStatusAlerts,
                                             onCopyToast = {
                                                 scope.launch { snackbarHostState.showSnackbar("Código copiado ✓") }
                                             },
                                             onReorder = { order ->
-                                                if (storeViewModel.reorderFromOrder(order)) {
+                                                if (commerceViewModel.reorderFromOrder(order)) {
                                                     showCartSheet = true
                                                 }
                                             },
@@ -754,10 +893,13 @@ private fun TendenciaShopApp(
                                             AdminPinLockScreen(
                                                 userEmail = currentUser?.email,
                                                 expectedPinLength = cfgPinLength,
-                                                onVerifyPin = adminViewModel::verifyPin,
+                                                onVerifyPin = commerceViewModel::verifyPin,
                                                 onSignOutClick = {
                                                     pendingWhatsAppOrderLogger = null
                                                     pendingCloudReviewSaver = null
+                                                    pendingCloudAddToCart = null
+                                                    pendingCloudDecrementCart = null
+                                                    pendingCloudRemoveCart = null
                                                     signOut(
                                                         credentialManager = credentialManager,
                                                         scope = scope,
@@ -777,6 +919,7 @@ private fun TendenciaShopApp(
                                                 expensesState = adminExpensesState,
                                                 discountsState = adminDiscountsState,
                                                 reviewsState = adminReviewsState,
+                                                realtimeState = realtimeState,
                                                 metrics = metrics,
                                                 selectedPeriod = selectedPeriod,
                                                 themePreference = themePref,
@@ -784,7 +927,7 @@ private fun TendenciaShopApp(
                                                 lowStockAlertsEnabled = lowStockAlertsEnabled,
                                                 hasNotificationPermission = hasNotificationPermission,
                                                 onSelectTheme = storeViewModel::setThemePreference,
-                                                onSelectPeriod = adminViewModel::selectPeriod,
+                                                onSelectPeriod = commerceViewModel::selectPeriod,
                                                 onToggleLowStockAlerts = { enabled ->
                                                     storeViewModel.setLowStockAlertsEnabled(enabled)
                                                     if (enabled && !hasNotificationPermission) {
@@ -796,29 +939,33 @@ private fun TendenciaShopApp(
                                                     if (!hasNotificationPermission) {
                                                         requestNotificationPermission()
                                                     } else {
-                                                        adminViewModel.triggerLowStockNotificationCheck()
+                                                        commerceViewModel.triggerLowStockNotificationCheck()
                                                     }
                                                 },
-                                                onRestockProduct = adminViewModel::restockProduct,
-                                                onDeleteReview = adminViewModel::deleteReview,
-                                                onSaveStoreConfig = adminViewModel::saveStoreConfig,
-                                                onAddProduct = adminViewModel::addProduct,
-                                                onUpdateProduct = adminViewModel::updateProduct,
-                                                onDeleteProduct = adminViewModel::deleteProduct,
-                                                onAddSale = adminViewModel::addSale,
-                                                onUpdateSale = adminViewModel::updateSale,
-                                                onUpdateSaleStatus = adminViewModel::updateSaleStatus,
-                                                onDeleteSale = adminViewModel::deleteSale,
-                                                onAddExpense = adminViewModel::addExpense,
-                                                onDeleteExpense = adminViewModel::deleteExpense,
-                                                onAddDiscount = adminViewModel::addDiscount,
-                                                onToggleDiscount = adminViewModel::toggleDiscount,
-                                                onDeleteDiscount = adminViewModel::deleteDiscount,
-                                                onRetrySync = adminViewModel::retryInitialSync,
-                                                onLockPin = adminViewModel::lockPin,
+                                                onRestockProduct = commerceViewModel::restockProduct,
+                                                onDeleteReview = commerceViewModel::deleteReview,
+                                                onSaveStoreConfig = commerceViewModel::saveStoreConfig,
+                                                onAddProduct = commerceViewModel::addProduct,
+                                                onUpdateProduct = commerceViewModel::updateProduct,
+                                                onDeleteProduct = commerceViewModel::deleteProduct,
+                                                onAddSale = commerceViewModel::addSale,
+                                                onUpdateSale = commerceViewModel::updateSale,
+                                                onUpdateSaleStatus = commerceViewModel::updateSaleStatus,
+                                                onDeleteSale = commerceViewModel::deleteSale,
+                                                onAddExpense = commerceViewModel::addExpense,
+                                                onDeleteExpense = commerceViewModel::deleteExpense,
+                                                onAddDiscount = commerceViewModel::addDiscount,
+                                                onUpdateDiscount = commerceViewModel::updateDiscount,
+                                                onToggleDiscount = commerceViewModel::toggleDiscount,
+                                                onDeleteDiscount = commerceViewModel::deleteDiscount,
+                                                onRetrySync = commerceViewModel::retryInitialSync,
+                                                onLockPin = commerceViewModel::lockPin,
                                                 onSignOut = {
                                                     pendingWhatsAppOrderLogger = null
                                                     pendingCloudReviewSaver = null
+                                                    pendingCloudAddToCart = null
+                                                    pendingCloudDecrementCart = null
+                                                    pendingCloudRemoveCart = null
                                                     signOut(
                                                         credentialManager = credentialManager,
                                                         scope = scope,
@@ -839,6 +986,9 @@ private fun TendenciaShopApp(
                         LaunchedEffect(Unit) {
                             pendingWhatsAppOrderLogger = null
                             pendingCloudReviewSaver = null
+                            pendingCloudAddToCart = null
+                            pendingCloudDecrementCart = null
+                            pendingCloudRemoveCart = null
                         }
                         AnimatedContent(
                             targetState = activeDestination,
@@ -882,8 +1032,37 @@ private fun TendenciaShopApp(
                                         storeConfig = storeConfig,
                                         orders = orderHistory,
                                         remoteTrackedOrders = remoteTrackedOrders,
+                                        orderAlertsEnabled = orderAlertsEnabled,
+                                        hasNotificationPermission = hasNotificationPermission,
+                                        orderStatusAlerts = orderStatusAlerts,
                                         highlightedCode = highlightedOrderCode,
                                         onConsumeHighlight = { highlightedOrderCode = null },
+                                        onToggleOrderAlerts = { enabled ->
+                                            storeViewModel.setOrderAlertsEnabled(enabled)
+                                            if (enabled && !hasNotificationPermission) {
+                                                requestNotificationPermission()
+                                            }
+                                        },
+                                        onRequestNotificationPermission = requestNotificationPermission,
+                                        onTestOrderAlert = {
+                                            if (!hasNotificationPermission) {
+                                                requestNotificationPermission()
+                                            } else {
+                                                val sent = OrderNotificationHelper.notifyTestOrderAlert(
+                                                    context = context,
+                                                    latestOrder = orderHistory.firstOrNull(),
+                                                    storeName = storeConfig.name
+                                                )
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        if (sent) "Alerta de prueba enviada ✓" else "Activa las notificaciones del sistema en Ajustes"
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onMarkAlertRead = storeViewModel::markOrderAlertRead,
+                                        onMarkAllAlertsRead = storeViewModel::markAllOrderAlertsRead,
+                                        onClearAlerts = storeViewModel::clearOrderStatusAlerts,
                                         onCopyToast = {
                                             scope.launch { snackbarHostState.showSnackbar("Código copiado ✓") }
                                         },
@@ -921,6 +1100,10 @@ private fun TendenciaShopApp(
             reviews = productReviews,
             isFavorite = favorites.contains(detailProd.id),
             defaultAuthorName = lastOrder?.name.orEmpty(),
+            storeName = storeConfig.name,
+            onLinkCopied = {
+                scope.launch { snackbarHostState.showSnackbar("Enlace del producto copiado ✓") }
+            },
             onToggleFavorite = { storeViewModel.toggleFavorite(detailProd.id) },
             onSubmitReview = { author, rating, comment ->
                 storeViewModel.submitReview(
@@ -933,7 +1116,9 @@ private fun TendenciaShopApp(
                 )
             },
             onDismiss = { selectedProductForDetail = null },
-            onAddToCart = { prod, qty -> storeViewModel.addToCart(prod, qty) },
+            onAddToCart = { prod, qty ->
+                (pendingCloudAddToCart ?: storeViewModel::addToCart)(prod, qty)
+            },
             onSelectProduct = { nextProd ->
                 storeViewModel.markViewed(nextProd.id)
                 selectedProductForDetail = nextProd
@@ -945,10 +1130,18 @@ private fun TendenciaShopApp(
         CartBottomSheet(
             summary = cartSummary,
             storeConfig = storeConfig,
+            availableCoupons = availableCartCoupons,
+            isCloudSynced = currentUser != null,
             onDismiss = { showCartSheet = false },
-            onIncrement = { prod -> storeViewModel.addToCart(prod, 1) },
-            onDecrement = { prodId -> storeViewModel.decrementCartItem(prodId) },
-            onRemove = { prodId -> storeViewModel.removeCartItem(prodId) },
+            onIncrement = { prod ->
+                (pendingCloudAddToCart ?: storeViewModel::addToCart)(prod, 1)
+            },
+            onDecrement = { prodId ->
+                (pendingCloudDecrementCart ?: storeViewModel::decrementCartItem)(prodId)
+            },
+            onRemove = { prodId ->
+                (pendingCloudRemoveCart ?: storeViewModel::removeCartItem)(prodId)
+            },
             onApplyCode = storeViewModel::applyDiscountCode,
             onClearCode = storeViewModel::clearDiscountCode,
             onProceedCheckout = {
@@ -970,7 +1163,8 @@ private fun TendenciaShopApp(
                     order.name,
                     cartSummary.items,
                     order.total,
-                    cartSummary.costTotal
+                    cartSummary.costTotal,
+                    cartSummary.appliedCode
                 )
                 storeViewModel.completeOrder(order)
                 showCheckoutSheet = false
@@ -982,6 +1176,8 @@ private fun TendenciaShopApp(
     confirmedOrder?.let { order ->
         OrderConfirmationDialog(
             order = order,
+            showNotificationOptIn = orderAlertsEnabled && !hasNotificationPermission,
+            onEnableOrderNotifications = requestNotificationPermission,
             onCopyToast = {
                 scope.launch { snackbarHostState.showSnackbar("Código copiado ✓") }
             },
