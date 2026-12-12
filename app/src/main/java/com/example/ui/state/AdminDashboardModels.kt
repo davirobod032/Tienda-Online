@@ -59,6 +59,7 @@ data class AdminDashboardMetrics(
     val dailyChart: List<DailyChartPoint> = emptyList(),
     val dailySalesHistory: List<DailyChartPoint> = emptyList(),
     val weeklyChart: List<WeeklyPerformancePoint> = emptyList(),
+    val weeklySalesTrends: List<WeeklyPerformancePoint> = emptyList(),
     val expensesByCategory: List<CategoryExpenseSummary> = emptyList(),
     val topProducts: List<TopProductSummary> = emptyList(),
     val recentSales: List<Sale> = emptyList()

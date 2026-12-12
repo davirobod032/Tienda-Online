@@ -125,7 +125,14 @@ class CommerceFirestoreViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     val reviews: StateFlow<UiState<List<ProductReview>>> = syncTrigger
         .flatMapLatest {
-            repository.observeReviews(currentUserId)
+            combine(
+                repository.observeReviews(currentUserId),
+                repository.observePublicReviews()
+            ) { privateList, publicList ->
+                (publicList + privateList)
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+            }
                 .map<List<ProductReview>, UiState<List<ProductReview>>> { UiState.Success(it) }
                 .catch { emit(unwrapFirestoreError(it, "No se pudieron cargar las reseñas")) }
         }
@@ -189,7 +196,8 @@ class CommerceFirestoreViewModel(
 
         val dailyHistory30 = buildDailyHistoryChart(saleList, expList, days = 30)
         val chartPoints = dailyHistory30.takeLast(14)
-        val weeklyChartPoints = buildLast8WeeksChart(saleList, expList)
+        val weeklyTrends12 = buildLastWeeksChart(saleList, expList, weeks = 12)
+        val weeklyChartPoints = weeklyTrends12.takeLast(8)
 
         val expByCatMap = periodExpenses.groupBy { it.category }.mapValues { (_, list) ->
             list.sumOf { it.amount }
@@ -223,6 +231,7 @@ class CommerceFirestoreViewModel(
             dailyChart = chartPoints,
             dailySalesHistory = dailyHistory30,
             weeklyChart = weeklyChartPoints,
+            weeklySalesTrends = weeklyTrends12,
             expensesByCategory = expByCat,
             topProducts = topProducts,
             recentSales = recent
@@ -242,6 +251,7 @@ class CommerceFirestoreViewModel(
                         repository.ensureReviewsSeeded(currentUserId)
                             .onSuccess { prefs?.markReviewsSeededForUid(currentUserId) }
                     }
+                    repository.publishCatalogToPublicStorefront(currentUserId, overwriteExisting = false)
                 }
                 .onFailure { _messages.tryEmit("Error sincronizando datos iniciales: ${it.localizedMessage}") }
 
@@ -299,6 +309,19 @@ class CommerceFirestoreViewModel(
     fun retryInitialSync() {
         syncTrigger.value += 1
         ensureInitialSeedAndCartMerge()
+    }
+
+    fun publishCatalogToAllDevices() {
+        viewModelScope.launch {
+            repository.publishCatalogToPublicStorefront(currentUserId, overwriteExisting = true)
+                .onSuccess { count ->
+                    val suffix = if (count > 0) " ($count elementos)" else ""
+                    _messages.tryEmit("Tienda sincronizada en todos los dispositivos$suffix ✓")
+                }
+                .onFailure {
+                    _messages.tryEmit("Solo el administrador principal puede publicar en la tienda global")
+                }
+        }
     }
 
     fun selectPeriod(period: AdminPeriod) {
@@ -648,10 +671,12 @@ class CommerceFirestoreViewModel(
         }
     }
 
-    private fun buildLast8WeeksChart(
+    private fun buildLastWeeksChart(
         allSales: List<Sale>,
-        allExpenses: List<Expense>
+        allExpenses: List<Expense>,
+        weeks: Int = 8
     ): List<WeeklyPerformancePoint> {
+        val safeWeeks = weeks.coerceAtLeast(1)
         val isoFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val shortFmt = SimpleDateFormat("d/M", Locale.US)
         val validSales = allSales.filter { it.statusEnum != SaleStatus.CANCELADO && it.date.length == 10 }
@@ -668,7 +693,7 @@ class CommerceFirestoreViewModel(
             add(Calendar.DAY_OF_YEAR, offsetFromMonday)
         }
 
-        return (7 downTo 0).map { weeksAgo ->
+        return (safeWeeks - 1 downTo 0).map { weeksAgo ->
             val startCal = (currentMonday.clone() as Calendar).apply {
                 add(Calendar.WEEK_OF_YEAR, -weeksAgo)
             }

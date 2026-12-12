@@ -1,7 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,8 +8,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,9 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Analytics
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Lock
@@ -39,6 +38,8 @@ import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
+import com.example.ui.components.AnimatedLiveDot
+import com.example.ui.components.ShopifyMotion.directionalScreenTransition
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -72,12 +73,12 @@ import com.example.ui.state.UiState
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.ui.theme.ThemePreference
 
-enum class AdminSection(val label: String, val icon: ImageVector) {
-    RESUMEN("Resumen", Icons.Filled.Analytics),
-    PRODUCTOS("Productos", Icons.Filled.Inventory2),
-    VENTAS("Ventas", Icons.AutoMirrored.Filled.ReceiptLong),
-    GASTOS("Gastos", Icons.Filled.Payments),
-    DESCUENTOS("Cupones", Icons.Filled.LocalOffer)
+enum class AdminSection(val label: String, val shortSubtitle: String, val icon: ImageVector) {
+    RESUMEN("Métricas", "Ventas y rendimiento", Icons.Filled.Analytics),
+    VENTAS("Ventas", "Pedidos y estados", Icons.AutoMirrored.Filled.ReceiptLong),
+    GASTOS("Gastos", "Costos y egresos", Icons.Filled.Payments),
+    PRODUCTOS("Inventario", "Stock y catálogo", Icons.Filled.Inventory2),
+    DESCUENTOS("Cupones", "Códigos promo", Icons.Filled.LocalOffer)
 }
 
 @Composable
@@ -117,6 +118,7 @@ fun AdminShellScreen(
     onUpdateDiscount: (Discount) -> Unit,
     onToggleDiscount: (String, Boolean) -> Unit,
     onDeleteDiscount: (String) -> Unit,
+    onPublishCatalog: () -> Unit = {},
     onRetrySync: () -> Unit = {},
     onLockPin: () -> Unit,
     onSignOut: () -> Unit,
@@ -124,6 +126,7 @@ fun AdminShellScreen(
     modifier: Modifier = Modifier
 ) {
     var activeTab by rememberSaveable { mutableStateOf(initialSection) }
+    val ext = LocalTendenciaColors.current
 
     val cfg = (storeConfigState as? UiState.Success)?.data ?: StoreConfig()
     val prods = (productsState as? UiState.Success)?.data.orEmpty()
@@ -146,64 +149,114 @@ fun AdminShellScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Admin · ${cfg.name}",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                            color = ext.successContainer,
+                            modifier = Modifier.size(38.dp)
                         ) {
-                            when {
-                                firstError != null -> {
-                                    Icon(
-                                        imageVector = Icons.Filled.CloudOff,
-                                        contentDescription = "Error de conexión Firestore",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Error de sincronización",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                                isSyncingAny -> {
-                                    Icon(
-                                        imageVector = Icons.Filled.CloudSync,
-                                        contentDescription = "Sincronizando Firestore",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Sincronizando productos, carrito, ventas y gastos…",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                else -> {
-                                    Icon(
-                                        imageVector = Icons.Filled.CloudDone,
-                                        contentDescription = "Firestore conectado",
-                                        tint = LocalTendenciaColors.current.success,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "Firestore en vivo · ${prods.size} prod · ${realtimeState.cartUnitsCount} carrito · ${salesList.size} ventas · ${expList.size} gastos",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.Storefront,
+                                    contentDescription = null,
+                                    tint = ext.success,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Shopify Admin · ${cfg.name}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                )
+                            }
+                            val syncKey = when {
+                                firstError != null -> 0
+                                isSyncingAny -> 1
+                                else -> 2
+                            }
+                            AnimatedContent(
+                                targetState = syncKey,
+                                transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(140))) },
+                                label = "admin_sync_status"
+                            ) { stateKey ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    when (stateKey) {
+                                        0 -> {
+                                            Icon(
+                                                imageVector = Icons.Filled.CloudOff,
+                                                contentDescription = "Error de conexión Firestore",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Error de sincronización",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                        1 -> {
+                                            Icon(
+                                                imageVector = Icons.Filled.CloudSync,
+                                                contentDescription = "Sincronizando Firestore",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = "Sincronizando con todos los dispositivos…",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        else -> {
+                                            AnimatedLiveDot(
+                                                color = ext.success,
+                                                size = 8.dp
+                                            )
+                                            Text(
+                                                text = "En vivo · ${prods.size} SKUs · ${salesList.size} pedidos · ${discList.count { it.active }} cupones",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onPublishCatalog,
+                            modifier = Modifier.testTag("admin_publish_all_devices_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CloudUpload,
+                                contentDescription = "Sincronizar catálogo en todos los dispositivos",
+                                tint = ext.success
+                            )
+                        }
                         TextButton(onClick = onBackToStore) {
                             Icon(Icons.Filled.Storefront, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
@@ -222,21 +275,28 @@ fun AdminShellScreen(
                     selectedTabIndex = activeTab.ordinal,
                     edgePadding = 12.dp,
                     containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary
+                    contentColor = ext.success
                 ) {
                     AdminSection.entries.forEach { section ->
                         val isSelected = activeTab == section
                         val iconScale by animateFloatAsState(
-                            targetValue = if (isSelected) 1.14f else 1.0f,
+                            targetValue = if (isSelected) 1.16f else 1.0f,
                             animationSpec = spring(
                                 dampingRatio = Spring.DampingRatioMediumBouncy,
                                 stiffness = Spring.StiffnessMedium
                             ),
                             label = "admin_tab_icon_scale_${section.name}"
                         )
+                        val badgeCount = when (section) {
+                            AdminSection.PRODUCTOS -> metrics.lowStockProducts.size
+                            AdminSection.VENTAS -> metrics.pendingCount
+                            else -> 0
+                        }
                         Tab(
                             selected = isSelected,
                             onClick = { activeTab = section },
+                            selectedContentColor = ext.success,
+                            unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             text = {
                                 Text(
                                     text = section.label,
@@ -244,11 +304,27 @@ fun AdminShellScreen(
                                 )
                             },
                             icon = {
-                                val badgeCount = if (section == AdminSection.PRODUCTOS) metrics.lowStockProducts.size else 0
                                 if (badgeCount > 0) {
                                     BadgedBox(
                                         badge = {
-                                            Badge { Text(badgeCount.toString()) }
+                                            Badge(
+                                                containerColor = if (section == AdminSection.PRODUCTOS) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    ext.warning
+                                                }
+                                            ) {
+                                                AnimatedContent(
+                                                    targetState = badgeCount,
+                                                    transitionSpec = {
+                                                        (scaleIn(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(tween(150)))
+                                                            .togetherWith(scaleOut(tween(110)) + fadeOut(tween(110)))
+                                                    },
+                                                    label = "admin_tab_badge_${section.name}"
+                                                ) { count ->
+                                                    Text(count.toString())
+                                                }
+                                            }
                                         }
                                     ) {
                                         Icon(
@@ -323,16 +399,7 @@ fun AdminShellScreen(
             AnimatedContent(
                 targetState = activeTab,
                 transitionSpec = {
-                    val forward = targetState.ordinal >= initialState.ordinal
-                    val enterSlide = slideInHorizontally(
-                        animationSpec = tween(240)
-                    ) { fullWidth -> if (forward) fullWidth / 5 else -fullWidth / 5 }
-                    val exitSlide = slideOutHorizontally(
-                        animationSpec = tween(200)
-                    ) { fullWidth -> if (forward) -fullWidth / 6 else fullWidth / 6 }
-                    (enterSlide + fadeIn(tween(220)))
-                        .togetherWith(exitSlide + fadeOut(tween(180)))
-                        .using(SizeTransform(clip = false))
+                    directionalScreenTransition(isForward = targetState.ordinal >= initialState.ordinal)
                 },
                 label = "admin_tab_transition",
                 modifier = Modifier.weight(1f)
@@ -356,7 +423,9 @@ fun AdminShellScreen(
                         onRestockProduct = onRestockProduct,
                         onDeleteReview = onDeleteReview,
                         onGoToSales = { activeTab = AdminSection.VENTAS },
-                        onGoToProducts = { activeTab = AdminSection.PRODUCTOS }
+                        onGoToExpenses = { activeTab = AdminSection.GASTOS },
+                        onGoToProducts = { activeTab = AdminSection.PRODUCTOS },
+                        onGoToDiscounts = { activeTab = AdminSection.DESCUENTOS }
                     )
                     AdminSection.PRODUCTOS -> AdminProductsTab(
                         products = prods,

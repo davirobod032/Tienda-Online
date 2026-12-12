@@ -46,6 +46,68 @@ class MerchantRepository(
 
     private fun userRoot(uid: String) = db.collection("users").document(uid)
 
+    private fun publicStoreRoot() = db.collection(PUBLIC_STOREFRONT_COLLECTION).document(PUBLIC_STORE_DOC_ID)
+
+    // =========================================================================
+    // Public Cross-Device Storefront Streams (Readable by all devices / guests)
+    // =========================================================================
+
+    fun observePublicStoreConfig(): Flow<StoreConfig?> =
+        publicStoreRoot()
+            .snapshots()
+            .map { snapshot ->
+                if (!snapshot.exists()) {
+                    null
+                } else {
+                    snapshot.toObject(StoreConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?.copy(userId = snapshot.getString("ownerId").orEmpty())
+                }
+            }
+            .catch { error ->
+                logPublicStreamError(error, OperationType.GET, "$PUBLIC_STOREFRONT_COLLECTION/$PUBLIC_STORE_DOC_ID")
+                emit(null)
+            }
+
+    fun observePublicProducts(): Flow<List<Product>> =
+        publicStoreRoot().collection("products")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(Product::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedBy { it.createdAt?.seconds ?: Long.MAX_VALUE }
+            }
+            .catch { error ->
+                logPublicStreamError(error, OperationType.LIST, "$PUBLIC_STOREFRONT_COLLECTION/$PUBLIC_STORE_DOC_ID/products")
+            }
+
+    fun observePublicDiscounts(): Flow<List<Discount>> =
+        publicStoreRoot().collection("discounts")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(Discount::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(
+                        compareByDescending<Discount> { it.active }
+                            .thenByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+                    )
+            }
+            .catch { error ->
+                logPublicStreamError(error, OperationType.LIST, "$PUBLIC_STOREFRONT_COLLECTION/$PUBLIC_STORE_DOC_ID/discounts")
+            }
+
+    fun observePublicReviews(): Flow<List<ProductReview>> =
+        publicStoreRoot().collection("reviews")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(ProductReview::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: Long.MAX_VALUE }
+            }
+            .catch { error ->
+                logPublicStreamError(error, OperationType.LIST, "$PUBLIC_STOREFRONT_COLLECTION/$PUBLIC_STORE_DOC_ID/reviews")
+            }
+
+    // =========================================================================
+    // Private Merchant / User Workspace Streams
+    // =========================================================================
+
     fun observeStoreConfig(userId: String): Flow<StoreConfig> = flow {
         val uid = requireUserId()
         check(uid == userId) { "La sesión cambió; evitando lectura cruzada." }
@@ -254,6 +316,101 @@ class MerchantRepository(
         Result.failure(e)
     }
 
+    /**
+     * Publishes the merchant's store configuration, products, coupons, and reviews
+     * to `/storefront/main` so every connected device sees changes in real time.
+     *
+     * When [overwriteExisting] is false, it initializes `/storefront/main` if absent
+     * and backfills any items that exist in `/users/{uid}` but are not yet published.
+     */
+    suspend fun publishCatalogToPublicStorefront(
+        userId: String,
+        overwriteExisting: Boolean = false
+    ): Result<Int> {
+        val path = "$PUBLIC_STOREFRONT_COLLECTION/$PUBLIC_STORE_DOC_ID"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId)
+            val pubRoot = publicStoreRoot()
+            val pubSnap = pubRoot.get().await()
+            if (!canWritePublicStorefront(uid, pubSnap)) {
+                return Result.success(0)
+            }
+
+            val cfgSnap = userRoot(uid).collection("storeConfig").document("main").get().await()
+            val cfg = cfgSnap.toObject(StoreConfig::class.java)
+                ?: DefaultCatalogSeed.defaultStoreConfig.copy(userId = uid)
+
+            val privateProdsSnap = userRoot(uid).collection("products").get().await()
+            val privateDiscountsSnap = userRoot(uid).collection("discounts").get().await()
+            val privateReviewsSnap = userRoot(uid).collection("reviews").get().await()
+
+            val existingPubProdIds = if (pubSnap.exists() && !overwriteExisting) {
+                pubRoot.collection("products").get().await().documents.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+            val existingPubDiscIds = if (pubSnap.exists() && !overwriteExisting) {
+                pubRoot.collection("discounts").get().await().documents.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+            val existingPubRevIds = if (pubSnap.exists() && !overwriteExisting) {
+                pubRoot.collection("reviews").get().await().documents.map { it.id }.toSet()
+            } else {
+                emptySet()
+            }
+
+            val ops = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+
+            if (!pubSnap.exists()) {
+                ops.add(pubRoot to buildPublicStoreConfigCreateMap(uid, cfg))
+            } else if (overwriteExisting) {
+                // Upsert via update map on existing root
+                pubRoot.update(buildPublicStoreConfigUpdateMap(cfg)).await()
+            }
+
+            privateProdsSnap.documents.forEach { doc ->
+                val prod = doc.toObject(Product::class.java)?.copy(id = doc.id) ?: return@forEach
+                if (overwriteExisting || !existingPubProdIds.contains(doc.id)) {
+                    val pubProdRef = pubRoot.collection("products").document(doc.id)
+                    ops.add(pubProdRef to buildPublicProductCreateMap(uid, prod))
+                }
+            }
+
+            privateDiscountsSnap.documents.forEach { doc ->
+                val disc = doc.toObject(Discount::class.java)?.copy(id = doc.id) ?: return@forEach
+                if (overwriteExisting || !existingPubDiscIds.contains(doc.id)) {
+                    val pubDiscRef = pubRoot.collection("discounts").document(doc.id)
+                    ops.add(pubDiscRef to buildDiscountCreateMap(uid, disc))
+                }
+            }
+
+            privateReviewsSnap.documents.forEach { doc ->
+                val rev = doc.toObject(ProductReview::class.java)?.copy(id = doc.id) ?: return@forEach
+                if (overwriteExisting || !existingPubRevIds.contains(doc.id)) {
+                    val pubRevRef = pubRoot.collection("reviews").document(doc.id)
+                    ops.add(pubRevRef to buildReviewCreateMap(uid, rev))
+                }
+            }
+
+            if (ops.isNotEmpty()) {
+                ops.chunked(350).forEach { chunk ->
+                    val batch = db.batch()
+                    chunk.forEach { (ref, map) -> batch.set(ref, map) }
+                    batch.commit().await()
+                }
+            }
+
+            Result.success(ops.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun saveStoreConfig(userId: String, config: StoreConfig): Result<Unit> {
         val path = "users/$userId/storeConfig/main"
         return try {
@@ -262,23 +419,38 @@ class MerchantRepository(
             val cleanName = config.name.trim().ifBlank { "Tendencia Shop" }.take(80)
             val cleanWa = config.whatsapp.filter { it.isDigit() }.ifBlank { "573000000000" }.take(25)
             val cleanPin = config.adminPin.trim().take(12).let { if (it.length >= 4) it else "2398" }
+            val normalizedCfg = config.copy(
+                userId = uid,
+                name = cleanName,
+                whatsapp = cleanWa,
+                promo = config.promo.trim().take(180),
+                envios = config.envios.trim().take(300),
+                pagos = config.pagos.trim().take(300),
+                cambios = config.cambios.trim().take(300),
+                freeShipOver = config.freeShipOver.coerceAtLeast(0L),
+                shipFlat = config.shipFlat.coerceAtLeast(0L),
+                lowStock = config.lowStock.coerceAtLeast(0L),
+                instagram = config.instagram.trim().removePrefix("@").take(60),
+                tiktok = config.tiktok.trim().removePrefix("@").take(60),
+                adminPin = cleanPin
+            )
             val ref = userRoot(uid).collection("storeConfig").document("main")
             val snap = ref.get().await()
             if (snap.exists()) {
                 ref.update(
                     mapOf(
-                        "name" to cleanName,
-                        "whatsapp" to cleanWa,
-                        "promo" to config.promo.trim().take(180),
-                        "envios" to config.envios.trim().take(300),
-                        "pagos" to config.pagos.trim().take(300),
-                        "cambios" to config.cambios.trim().take(300),
-                        "freeShipOver" to config.freeShipOver.coerceAtLeast(0L),
-                        "shipFlat" to config.shipFlat.coerceAtLeast(0L),
-                        "lowStock" to config.lowStock.coerceAtLeast(0L),
-                        "instagram" to config.instagram.trim().removePrefix("@").take(60),
-                        "tiktok" to config.tiktok.trim().removePrefix("@").take(60),
-                        "adminPin" to cleanPin,
+                        "name" to normalizedCfg.name,
+                        "whatsapp" to normalizedCfg.whatsapp,
+                        "promo" to normalizedCfg.promo,
+                        "envios" to normalizedCfg.envios,
+                        "pagos" to normalizedCfg.pagos,
+                        "cambios" to normalizedCfg.cambios,
+                        "freeShipOver" to normalizedCfg.freeShipOver,
+                        "shipFlat" to normalizedCfg.shipFlat,
+                        "lowStock" to normalizedCfg.lowStock,
+                        "instagram" to normalizedCfg.instagram,
+                        "tiktok" to normalizedCfg.tiktok,
+                        "adminPin" to normalizedCfg.adminPin,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -286,23 +458,34 @@ class MerchantRepository(
                 ref.set(
                     mapOf(
                         "userId" to uid,
-                        "name" to cleanName,
-                        "whatsapp" to cleanWa,
-                        "promo" to config.promo.trim().take(180),
-                        "envios" to config.envios.trim().take(300),
-                        "pagos" to config.pagos.trim().take(300),
-                        "cambios" to config.cambios.trim().take(300),
-                        "freeShipOver" to config.freeShipOver.coerceAtLeast(0L),
-                        "shipFlat" to config.shipFlat.coerceAtLeast(0L),
-                        "lowStock" to config.lowStock.coerceAtLeast(0L),
-                        "instagram" to config.instagram.trim().removePrefix("@").take(60),
-                        "tiktok" to config.tiktok.trim().removePrefix("@").take(60),
-                        "adminPin" to cleanPin,
+                        "name" to normalizedCfg.name,
+                        "whatsapp" to normalizedCfg.whatsapp,
+                        "promo" to normalizedCfg.promo,
+                        "envios" to normalizedCfg.envios,
+                        "pagos" to normalizedCfg.pagos,
+                        "cambios" to normalizedCfg.cambios,
+                        "freeShipOver" to normalizedCfg.freeShipOver,
+                        "shipFlat" to normalizedCfg.shipFlat,
+                        "lowStock" to normalizedCfg.lowStock,
+                        "instagram" to normalizedCfg.instagram,
+                        "tiktok" to normalizedCfg.tiktok,
+                        "adminPin" to normalizedCfg.adminPin,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             }
+
+            mirrorPublicIfAuthorized(uid) {
+                val pubRoot = publicStoreRoot()
+                val pubSnap = pubRoot.get().await()
+                if (pubSnap.exists()) {
+                    pubRoot.update(buildPublicStoreConfigUpdateMap(normalizedCfg)).await()
+                } else {
+                    pubRoot.set(buildPublicStoreConfigCreateMap(uid, normalizedCfg)).await()
+                }
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -321,6 +504,14 @@ class MerchantRepository(
             val ref = userRoot(uid).collection("products").document(docId)
             path = ref.path
             ref.set(buildProductCreateMap(uid, product)).await()
+
+            mirrorPublicIfAuthorized(uid) {
+                ensurePublicRootExists(uid)
+                publicStoreRoot().collection("products").document(docId)
+                    .set(buildPublicProductCreateMap(uid, product))
+                    .await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -346,13 +537,26 @@ class MerchantRepository(
                 "emoji" to product.emoji.trim().ifBlank { "📦" }.take(16),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            val img = product.imageUri?.trim()?.take(2000)
+            val img = product.imageUri?.trim()?.take(MAX_IMAGE_URI_LENGTH)
             updates["imageUri"] = if (!img.isNullOrBlank()) img else FieldValue.delete()
             val drw = product.drawableKey?.trim()?.take(60)
             updates["drawableKey"] = if (!drw.isNullOrBlank()) drw else FieldValue.delete()
             updates["stock"] = product.stock?.coerceAtLeast(0L) ?: FieldValue.delete()
             updates["oldPrice"] = product.oldPrice?.takeIf { it > 0L } ?: FieldValue.delete()
             ref.update(updates).await()
+
+            mirrorPublicIfAuthorized(uid) {
+                ensurePublicRootExists(uid)
+                val pubRef = publicStoreRoot().collection("products").document(product.id)
+                val pubSnap = pubRef.get().await()
+                if (pubSnap.exists()) {
+                    val pubUpdates = updates.toMutableMap().apply { remove("cost") }
+                    pubRef.update(pubUpdates).await()
+                } else {
+                    pubRef.set(buildPublicProductCreateMap(uid, product)).await()
+                }
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -369,6 +573,11 @@ class MerchantRepository(
             check(uid == userId)
             require(productId.isNotBlank())
             userRoot(uid).collection("products").document(productId).delete().await()
+
+            mirrorPublicIfAuthorized(uid) {
+                publicStoreRoot().collection("products").document(productId).delete().await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -405,6 +614,31 @@ class MerchantRepository(
                     }
                 }
             }.await()
+
+            // Also decrement public storefront stock (permitted for any signed-in customer)
+            runCatching {
+                db.runTransaction { tx ->
+                    val pubRefs = tracked.map { item ->
+                        publicStoreRoot().collection("products").document(item.product.id) to item
+                    }
+                    val snaps = pubRefs.map { (ref, _) -> tx.get(ref) }
+                    pubRefs.forEachIndexed { idx, (ref, item) ->
+                        val snap = snaps[idx]
+                        val currentStock = snap.getLong("stock")
+                        if (snap.exists() && currentStock != null) {
+                            val nextStock = (currentStock - item.quantity.toLong()).coerceAtLeast(0L)
+                            tx.update(
+                                ref,
+                                mapOf(
+                                    "stock" to nextStock,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                    }
+                }.await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -435,6 +669,19 @@ class MerchantRepository(
                 )
                 next
             }.await()
+
+            mirrorPublicIfAuthorized(uid) {
+                val pubRef = publicStoreRoot().collection("products").document(productId)
+                if (pubRef.get().await().exists()) {
+                    pubRef.update(
+                        mapOf(
+                            "stock" to updatedStock,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
             Result.success(updatedStock)
         } catch (e: CancellationException) {
             throw e
@@ -599,7 +846,14 @@ class MerchantRepository(
             val docId = "d_${System.currentTimeMillis()}"
             val ref = userRoot(uid).collection("discounts").document(docId)
             path = ref.path
-            ref.set(buildDiscountCreateMap(uid, discount.copy(code = cleanCode))).await()
+            val createMap = buildDiscountCreateMap(uid, discount.copy(code = cleanCode))
+            ref.set(createMap).await()
+
+            mirrorPublicIfAuthorized(uid) {
+                ensurePublicRootExists(uid)
+                publicStoreRoot().collection("discounts").document(docId).set(createMap).await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -643,6 +897,17 @@ class MerchantRepository(
             updates["expiresAt"] = cleanExp ?: FieldValue.delete()
             updates["usageLimit"] = cleanLimit ?: FieldValue.delete()
             userRoot(uid).collection("discounts").document(discount.id).update(updates).await()
+
+            mirrorPublicIfAuthorized(uid) {
+                ensurePublicRootExists(uid)
+                val pubRef = publicStoreRoot().collection("discounts").document(discount.id)
+                if (pubRef.get().await().exists()) {
+                    pubRef.update(updates).await()
+                } else {
+                    pubRef.set(buildDiscountCreateMap(uid, discount.copy(code = cleanCode))).await()
+                }
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -664,6 +929,19 @@ class MerchantRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+
+            mirrorPublicIfAuthorized(uid) {
+                val pubRef = publicStoreRoot().collection("discounts").document(discountId)
+                if (pubRef.get().await().exists()) {
+                    pubRef.update(
+                        mapOf(
+                            "active" to active,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -685,14 +963,32 @@ class MerchantRepository(
                 .limit(1)
                 .get()
                 .await()
-            val doc = snap.documents.firstOrNull() ?: return Result.success(Unit)
-            path = doc.reference.path
-            doc.reference.update(
-                mapOf(
-                    "usedCount" to FieldValue.increment(1L),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val doc = snap.documents.firstOrNull()
+            if (doc != null) {
+                path = doc.reference.path
+                doc.reference.update(
+                    mapOf(
+                        "usedCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            // Also increment public storefront coupon usage (permitted for any signed-in customer)
+            runCatching {
+                val pubSnap = publicStoreRoot().collection("discounts")
+                    .whereEqualTo("code", cleanCode)
+                    .limit(1)
+                    .get()
+                    .await()
+                pubSnap.documents.firstOrNull()?.reference?.update(
+                    mapOf(
+                        "usedCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )?.await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -709,6 +1005,11 @@ class MerchantRepository(
             check(uid == userId)
             require(discountId.isNotBlank())
             userRoot(uid).collection("discounts").document(discountId).delete().await()
+
+            mirrorPublicIfAuthorized(uid) {
+                publicStoreRoot().collection("discounts").document(discountId).delete().await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -730,18 +1031,23 @@ class MerchantRepository(
             val cleanComment = review.comment.trim().take(500)
             require(cleanComment.length >= 4) { "Escribe un comentario de al menos 4 caracteres." }
             val docId = "r_${System.currentTimeMillis()}"
+            val createMap = buildReviewCreateMap(
+                uid = uid,
+                review = review.copy(
+                    productId = cleanProductId,
+                    authorName = cleanAuthor,
+                    comment = cleanComment
+                )
+            )
             val ref = userRoot(uid).collection("reviews").document(docId)
             path = ref.path
-            ref.set(
-                buildReviewCreateMap(
-                    uid = uid,
-                    review = review.copy(
-                        productId = cleanProductId,
-                        authorName = cleanAuthor,
-                        comment = cleanComment
-                    )
-                )
-            ).await()
+            ref.set(createMap).await()
+
+            // Public storefront allows any signed-in customer to create a review with their own uid
+            runCatching {
+                publicStoreRoot().collection("reviews").document(docId).set(createMap).await()
+            }
+
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -757,7 +1063,16 @@ class MerchantRepository(
             val uid = requireUserId()
             check(uid == userId)
             require(reviewId.isNotBlank())
-            userRoot(uid).collection("reviews").document(reviewId).delete().await()
+            val privateRef = userRoot(uid).collection("reviews").document(reviewId)
+            if (privateRef.get().await().exists()) {
+                privateRef.delete().await()
+            }
+            mirrorPublicIfAuthorized(uid) {
+                val pubRef = publicStoreRoot().collection("reviews").document(reviewId)
+                if (pubRef.get().await().exists()) {
+                    pubRef.delete().await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -898,6 +1213,80 @@ class MerchantRepository(
         }
     }
 
+    private fun isBootstrappedAdmin(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.isEmailVerified && user.email.equals(ADMIN_EMAIL, ignoreCase = true)
+    }
+
+    private fun canWritePublicStorefront(uid: String, pubSnap: DocumentSnapshot): Boolean {
+        if (isBootstrappedAdmin()) return true
+        return !pubSnap.exists() || pubSnap.getString("ownerId") == uid
+    }
+
+    private suspend fun ensurePublicRootExists(uid: String) {
+        val pubRoot = publicStoreRoot()
+        val pubSnap = pubRoot.get().await()
+        if (!pubSnap.exists()) {
+            val cfg = userRoot(uid).collection("storeConfig").document("main").get().await()
+                .toObject(StoreConfig::class.java)
+                ?: DefaultCatalogSeed.defaultStoreConfig.copy(userId = uid)
+            pubRoot.set(buildPublicStoreConfigCreateMap(uid, cfg)).await()
+        }
+    }
+
+    private suspend fun mirrorPublicIfAuthorized(uid: String, block: suspend () -> Unit) {
+        try {
+            val pubSnap = publicStoreRoot().get().await()
+            if (canWritePublicStorefront(uid, pubSnap)) {
+                block()
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$PUBLIC_STOREFRONT_COLLECTION/$PUBLIC_STORE_DOC_ID")
+        }
+    }
+
+    private fun buildPublicStoreConfigCreateMap(uid: String, config: StoreConfig): Map<String, Any> {
+        val cleanName = config.name.trim().ifBlank { "Tendencia Shop" }.take(80)
+        val cleanWa = config.whatsapp.filter { it.isDigit() }.ifBlank { "573000000000" }.take(25)
+        return mapOf(
+            "ownerId" to uid,
+            "name" to cleanName,
+            "whatsapp" to cleanWa,
+            "promo" to config.promo.trim().take(180),
+            "envios" to config.envios.trim().take(300),
+            "pagos" to config.pagos.trim().take(300),
+            "cambios" to config.cambios.trim().take(300),
+            "freeShipOver" to config.freeShipOver.coerceAtLeast(0L),
+            "shipFlat" to config.shipFlat.coerceAtLeast(0L),
+            "lowStock" to config.lowStock.coerceAtLeast(0L),
+            "instagram" to config.instagram.trim().removePrefix("@").take(60),
+            "tiktok" to config.tiktok.trim().removePrefix("@").take(60),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    private fun buildPublicStoreConfigUpdateMap(config: StoreConfig): Map<String, Any> {
+        val cleanName = config.name.trim().ifBlank { "Tendencia Shop" }.take(80)
+        val cleanWa = config.whatsapp.filter { it.isDigit() }.ifBlank { "573000000000" }.take(25)
+        return mapOf(
+            "name" to cleanName,
+            "whatsapp" to cleanWa,
+            "promo" to config.promo.trim().take(180),
+            "envios" to config.envios.trim().take(300),
+            "pagos" to config.pagos.trim().take(300),
+            "cambios" to config.cambios.trim().take(300),
+            "freeShipOver" to config.freeShipOver.coerceAtLeast(0L),
+            "shipFlat" to config.shipFlat.coerceAtLeast(0L),
+            "lowStock" to config.lowStock.coerceAtLeast(0L),
+            "instagram" to config.instagram.trim().removePrefix("@").take(60),
+            "tiktok" to config.tiktok.trim().removePrefix("@").take(60),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
     private fun buildReviewCreateMap(uid: String, review: ProductReview): Map<String, Any> {
         val cleanDate = review.date.trim().take(10).let { if (it.length == 10) it else todayIsoDate() }
         return mapOf(
@@ -953,7 +1342,24 @@ class MerchantRepository(
             "price" to product.price.coerceAtLeast(0L),
             "cost" to product.cost.coerceAtLeast(0L),
             "emoji" to product.emoji.trim().ifBlank { "📦" }.take(16),
-            "imageUri" to product.imageUri?.trim()?.takeIf { it.isNotBlank() }?.take(2000),
+            "imageUri" to product.imageUri?.trim()?.takeIf { it.isNotBlank() }?.take(MAX_IMAGE_URI_LENGTH),
+            "drawableKey" to product.drawableKey?.trim()?.takeIf { it.isNotBlank() }?.take(60),
+            "stock" to product.stock?.coerceAtLeast(0L),
+            "oldPrice" to product.oldPrice?.takeIf { it > 0L },
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        ).filterValues { it != null }.mapValues { it.value!! }
+    }
+
+    private fun buildPublicProductCreateMap(uid: String, product: Product): Map<String, Any> {
+        return mapOf(
+            "userId" to uid,
+            "name" to product.name.trim().ifBlank { "Producto" }.take(120),
+            "category" to product.category.trim().ifBlank { "General" }.take(60),
+            "description" to product.description.trim().take(500),
+            "price" to product.price.coerceAtLeast(0L),
+            "emoji" to product.emoji.trim().ifBlank { "📦" }.take(16),
+            "imageUri" to product.imageUri?.trim()?.takeIf { it.isNotBlank() }?.take(MAX_IMAGE_URI_LENGTH),
             "drawableKey" to product.drawableKey?.trim()?.takeIf { it.isNotBlank() }?.take(60),
             "stock" to product.stock?.coerceAtLeast(0L),
             "oldPrice" to product.oldPrice?.takeIf { it > 0L },
@@ -978,7 +1384,26 @@ class MerchantRepository(
         }
     }
 
+    private fun logPublicStreamError(
+        error: Throwable,
+        op: OperationType,
+        path: String
+    ) {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) return
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null) {
+            handleFirestoreError(exceptionToLog, op, path)
+        }
+    }
+
     private companion object {
+        const val ADMIN_EMAIL = "tkplayers151@gmail.com"
+        const val PUBLIC_STOREFRONT_COLLECTION = "storefront"
+        const val PUBLIC_STORE_DOC_ID = "main"
+        const val MAX_IMAGE_URI_LENGTH = 250_000
         val VALID_ID_REGEX = Regex("^[a-zA-Z0-9_\\-]+$")
         val ISO_DATE_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     }

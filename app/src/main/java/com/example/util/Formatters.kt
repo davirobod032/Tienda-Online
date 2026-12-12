@@ -225,7 +225,7 @@ fun saveResizedProductImage(context: Context, sourceUri: Uri): String? {
         val input = context.contentResolver.openInputStream(sourceUri) ?: return null
         val original = input.use { BitmapFactory.decodeStream(it) } ?: return null
         val maxSide = max(original.width, original.height).coerceAtLeast(1)
-        val scale = min(1f, 800f / maxSide.toFloat())
+        val scale = min(1f, 480f / maxSide.toFloat())
         val targetW = (original.width * scale).toInt().coerceAtLeast(1)
         val targetH = (original.height * scale).toInt().coerceAtLeast(1)
         val scaled = if (scale < 1f) {
@@ -233,14 +233,21 @@ fun saveResizedProductImage(context: Context, sourceUri: Uri): String? {
         } else {
             original
         }
-        val dir = File(context.filesDir, "product_images").apply { mkdirs() }
-        val outFile = File(dir, "prod_${System.currentTimeMillis()}.jpg")
-        FileOutputStream(outFile).use { fos ->
-            scaled.compress(Bitmap.CompressFormat.JPEG, 84, fos)
-        }
+        val baos = java.io.ByteArrayOutputStream()
+        var quality = 78
+        var bytes: ByteArray
+        do {
+            baos.reset()
+            scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+            bytes = baos.toByteArray()
+            quality -= 12
+        } while (bytes.size > 110_000 && quality >= 30)
+
         if (scaled !== original) scaled.recycle()
         original.recycle()
-        Uri.fromFile(outFile).toString()
+
+        val encoded = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+        "data:image/jpeg;base64,$encoded"
     } catch (_: Exception) {
         null
     }

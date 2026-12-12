@@ -1,9 +1,13 @@
 package com.example.ui.components
 
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -23,11 +27,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -38,6 +44,18 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.Product
+
+private fun decodeDataUriBitmap(uri: String): ImageBitmap? {
+    return try {
+        val commaIndex = uri.indexOf(',')
+        if (commaIndex <= 0) return null
+        val payload = uri.substring(commaIndex + 1)
+        val decodedBytes = Base64.decode(payload, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(decodedBytes, 0, decodedBytes.size)?.asImageBitmap()
+    } catch (_: Exception) {
+        null
+    }
+}
 
 @Composable
 fun ProductMediaBox(
@@ -51,6 +69,14 @@ fun ProductMediaBox(
         "watch" -> R.drawable.img_prod_watch
         else -> null
     }
+    val rawUri = product.imageUri?.trim().orEmpty()
+    val dataBitmap = remember(rawUri) {
+        if (rawUri.startsWith("data:image", ignoreCase = true)) {
+            decodeDataUriBitmap(rawUri)
+        } else {
+            null
+        }
+    }
 
     Box(
         modifier = modifier.background(
@@ -63,28 +89,53 @@ fun ProductMediaBox(
         ),
         contentAlignment = Alignment.Center
     ) {
-        when {
-            !product.imageUri.isNullOrBlank() -> {
-                AsyncImage(
-                    model = product.imageUri,
-                    contentDescription = product.name,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            }
-            drawableRes != null -> {
-                Image(
-                    painter = painterResource(id = drawableRes),
-                    contentDescription = product.name,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-            }
-            else -> {
-                Text(
-                    text = product.emoji.ifBlank { "📦" },
-                    fontSize = emojiSize
-                )
+        val renderKey = when {
+            dataBitmap != null -> "b64:${rawUri.hashCode()}"
+            rawUri.isNotBlank() && !rawUri.startsWith("data:image", ignoreCase = true) -> "uri:$rawUri"
+            drawableRes != null -> "res:$drawableRes"
+            else -> "emoji:${product.emoji}"
+        }
+        Crossfade(
+            targetState = renderKey,
+            animationSpec = tween(220),
+            label = "product_media_crossfade"
+        ) { stateKey ->
+            when {
+                stateKey.startsWith("b64:") && dataBitmap != null -> {
+                    Image(
+                        bitmap = dataBitmap,
+                        contentDescription = product.name,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                stateKey.startsWith("uri:") -> {
+                    AsyncImage(
+                        model = rawUri,
+                        contentDescription = product.name,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                stateKey.startsWith("res:") && drawableRes != null -> {
+                    Image(
+                        painter = painterResource(id = drawableRes),
+                        contentDescription = product.name,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                else -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = product.emoji.ifBlank { "📦" },
+                            fontSize = emojiSize
+                        )
+                    }
+                }
             }
         }
     }

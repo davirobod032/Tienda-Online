@@ -39,6 +39,43 @@
         "updatedAt"
       ]
     },
+    "PublicStoreConfig": {
+      "title": "PublicStoreConfig",
+      "description": "Public storefront projection synced across all devices without exposing the admin PIN.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Merchant owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Store display name." },
+        "whatsapp": { "type": "string", "description": "WhatsApp phone digits with country code." },
+        "promo": { "type": "string", "description": "Top announcement banner message." },
+        "envios": { "type": "string", "description": "Shipping policy copy." },
+        "pagos": { "type": "string", "description": "Payment policy copy." },
+        "cambios": { "type": "string", "description": "Returns and support policy copy." },
+        "freeShipOver": { "type": "integer", "description": "Order subtotal threshold for free shipping (0 = disabled)." },
+        "shipFlat": { "type": "integer", "description": "Flat shipping rate." },
+        "lowStock": { "type": "integer", "description": "Low-stock alert threshold in units." },
+        "instagram": { "type": "string", "description": "Instagram handle." },
+        "tiktok": { "type": "string", "description": "TikTok handle." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "whatsapp",
+        "promo",
+        "envios",
+        "pagos",
+        "cambios",
+        "freeShipOver",
+        "shipFlat",
+        "lowStock",
+        "instagram",
+        "tiktok",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "Product": {
       "title": "Product",
       "description": "Catalog product with selling price, supplier cost, optional stock and discount comparison price.",
@@ -51,7 +88,7 @@
         "price": { "type": "integer", "description": "Selling price in COP." },
         "cost": { "type": "integer", "description": "Supplier unit cost in COP." },
         "emoji": { "type": "string", "description": "Fallback emoji icon." },
-        "imageUri": { "type": "string", "description": "Optional local or remote photo URI." },
+        "imageUri": { "type": "string", "description": "Optional remote HTTPS URL or compact base64 data URI." },
         "drawableKey": { "type": "string", "description": "Optional bundled studio drawable identifier." },
         "stock": { "type": "integer", "description": "Optional available units (absent = unlimited)." },
         "oldPrice": { "type": "integer", "description": "Optional compare-at price for discount badge." },
@@ -65,6 +102,35 @@
         "description",
         "price",
         "cost",
+        "emoji",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicProduct": {
+      "title": "PublicProduct",
+      "description": "Publicly readable catalog item synced across all devices without exposing supplier cost.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "description": "Product title." },
+        "category": { "type": "string", "description": "Product category." },
+        "description": { "type": "string", "description": "Product description." },
+        "price": { "type": "integer", "description": "Selling price in COP." },
+        "emoji": { "type": "string", "description": "Fallback emoji icon." },
+        "imageUri": { "type": "string", "description": "Optional remote HTTPS URL or compact base64 data URI." },
+        "drawableKey": { "type": "string", "description": "Optional bundled studio drawable identifier." },
+        "stock": { "type": "integer", "description": "Optional available units (absent = unlimited)." },
+        "oldPrice": { "type": "integer", "description": "Optional compare-at price for discount badge." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update." }
+      },
+      "required": [
+        "userId",
+        "name",
+        "category",
+        "description",
+        "price",
         "emoji",
         "createdAt",
         "updatedAt"
@@ -163,7 +229,7 @@
       "description": "Customer star rating (1-5) and text review for a catalog product.",
       "type": "object",
       "properties": {
-        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "userId": { "type": "string", "description": "Author or owner Firebase Auth UID." },
         "productId": { "type": "string", "description": "Referenced catalog product ID." },
         "authorName": { "type": "string", "description": "Reviewer display name." },
         "rating": { "type": "integer", "description": "Star rating from 1 to 5." },
@@ -206,9 +272,25 @@
     }
   },
   "firestore": {
+    "/storefront/{storeId}": {
+      "schema": { "$ref": "#/entities/PublicStoreConfig" },
+      "description": "Public storefront configuration synced live across all devices."
+    },
+    "/storefront/{storeId}/products/{productId}": {
+      "schema": { "$ref": "#/entities/PublicProduct" },
+      "description": "Public storefront catalog items visible across all devices."
+    },
+    "/storefront/{storeId}/discounts/{discountId}": {
+      "schema": { "$ref": "#/entities/Discount" },
+      "description": "Public storefront promotional coupon codes visible across all devices."
+    },
+    "/storefront/{storeId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ProductReview" },
+      "description": "Public storefront product reviews visible across all devices."
+    },
     "/users/{userId}/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/StoreConfig" },
-      "description": "Merchant store configuration document scoped to owner userId."
+      "description": "Merchant private store configuration document scoped to owner userId."
     },
     "/users/{userId}/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },

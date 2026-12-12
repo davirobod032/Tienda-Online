@@ -21,6 +21,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import com.example.ui.components.ShopifyMotion.directionalScreenTransition
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -232,6 +233,26 @@ private fun TendenciaShopApp(
     val currentUser by remember(auth) { auth.authStateFlow() }
         .collectAsStateWithLifecycle(initialValue = auth.currentUser)
 
+    val publicConfigState by remember(merchantRepository) { merchantRepository.observePublicStoreConfig() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val publicProductsState by remember(merchantRepository) { merchantRepository.observePublicProducts() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val publicDiscountsState by remember(merchantRepository) { merchantRepository.observePublicDiscounts() }
+        .collectAsStateWithLifecycle(initialValue = null)
+    val publicReviewsState by remember(merchantRepository) { merchantRepository.observePublicReviews() }
+        .collectAsStateWithLifecycle(initialValue = null)
+
+    LaunchedEffect(publicConfigState, publicProductsState, publicDiscountsState, publicReviewsState) {
+        if (publicConfigState != null) {
+            storeViewModel.syncLiveMerchantData(
+                config = publicConfigState,
+                products = publicProductsState,
+                discounts = publicDiscountsState,
+                reviews = publicReviewsState
+            )
+        }
+    }
+
     LaunchedEffect(auth) {
         attemptAutoSignIn(
             context = context,
@@ -269,6 +290,7 @@ private fun TendenciaShopApp(
     val unreadOrderAlertsCount by storeViewModel.unreadOrderAlertsCount.collectAsStateWithLifecycle()
     val cartSummary by storeViewModel.cartSummary.collectAsStateWithLifecycle()
     val availableCartCoupons by storeViewModel.availableCartCoupons.collectAsStateWithLifecycle()
+    val couponFeedback by storeViewModel.couponFeedback.collectAsStateWithLifecycle()
     val lastOrder by storeViewModel.lastOrder.collectAsStateWithLifecycle()
     val orderHistory by storeViewModel.orderHistory.collectAsStateWithLifecycle()
     val remoteTrackedOrders by storeViewModel.remoteTrackedOrders.collectAsStateWithLifecycle()
@@ -536,13 +558,34 @@ private fun TendenciaShopApp(
                         containerColor = MaterialTheme.colorScheme.surface,
                         tonalElevation = 2.dp
                     ) {
+                        val storeNavScale by animateFloatAsState(
+                            targetValue = if (activeDestination == AppDestination.STORE) 1.15f else 1f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            label = "nav_store_scale"
+                        )
+                        val cartNavScale by animateFloatAsState(
+                            targetValue = if (showCartSheet) 1.15f else 1f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            label = "nav_cart_scale"
+                        )
+                        val ordersNavScale by animateFloatAsState(
+                            targetValue = if (activeDestination == AppDestination.ORDERS) 1.15f else 1f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            label = "nav_orders_scale"
+                        )
+                        val adminNavScale by animateFloatAsState(
+                            targetValue = if (activeDestination == AppDestination.ADMIN) 1.15f else 1f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            label = "nav_admin_scale"
+                        )
                         NavigationBarItem(
                             selected = activeDestination == AppDestination.STORE,
                             onClick = { activeDestination = AppDestination.STORE },
                             icon = {
                                 Icon(
                                     imageVector = if (activeDestination == AppDestination.STORE) Icons.Filled.Storefront else Icons.Outlined.Storefront,
-                                    contentDescription = null
+                                    contentDescription = null,
+                                    modifier = Modifier.scale(storeNavScale)
                                 )
                             },
                             label = { Text("Tienda") },
@@ -561,7 +604,8 @@ private fun TendenciaShopApp(
                                 ) {
                                     Icon(
                                         imageVector = if (showCartSheet) Icons.Filled.ShoppingBag else Icons.Outlined.ShoppingBag,
-                                        contentDescription = null
+                                        contentDescription = null,
+                                        modifier = Modifier.scale(cartNavScale)
                                     )
                                 }
                             },
@@ -581,7 +625,8 @@ private fun TendenciaShopApp(
                                 ) {
                                     Icon(
                                         imageVector = if (activeDestination == AppDestination.ORDERS) Icons.Filled.ReceiptLong else Icons.Outlined.ReceiptLong,
-                                        contentDescription = null
+                                        contentDescription = null,
+                                        modifier = Modifier.scale(ordersNavScale)
                                     )
                                 }
                             },
@@ -601,7 +646,8 @@ private fun TendenciaShopApp(
                                 ) {
                                     Icon(
                                         imageVector = if (activeDestination == AppDestination.ADMIN) Icons.Filled.AdminPanelSettings else Icons.Outlined.AdminPanelSettings,
-                                        contentDescription = null
+                                        contentDescription = null,
+                                        modifier = Modifier.scale(adminNavScale)
                                     )
                                 }
                             },
@@ -777,6 +823,7 @@ private fun TendenciaShopApp(
                             }
 
                             LaunchedEffect(
+                                publicConfigState,
                                 adminConfigState,
                                 adminProductsState,
                                 adminDiscountsState,
@@ -784,10 +831,11 @@ private fun TendenciaShopApp(
                                 adminSalesState,
                                 adminCartState
                             ) {
-                                val cfg = (adminConfigState as? UiState.Success)?.data
-                                val prods = (adminProductsState as? UiState.Success)?.data
-                                val discs = (adminDiscountsState as? UiState.Success)?.data
-                                val revs = (adminReviewsState as? UiState.Success)?.data
+                                val usePublicCatalog = publicConfigState != null
+                                val cfg = if (usePublicCatalog) null else (adminConfigState as? UiState.Success)?.data
+                                val prods = if (usePublicCatalog) null else (adminProductsState as? UiState.Success)?.data
+                                val discs = if (usePublicCatalog) null else (adminDiscountsState as? UiState.Success)?.data
+                                val revs = if (usePublicCatalog) null else (adminReviewsState as? UiState.Success)?.data
                                 val salesList = (adminSalesState as? UiState.Success)?.data
                                 val liveCartMap = (adminCartState as? UiState.Success)?.data
                                     ?.associate { it.productId to it.quantity.toInt().coerceIn(1, 999) }
@@ -803,6 +851,9 @@ private fun TendenciaShopApp(
 
                             AnimatedContent(
                                 targetState = activeDestination,
+                                transitionSpec = {
+                                    directionalScreenTransition(isForward = targetState.ordinal >= initialState.ordinal)
+                                },
                                 label = "main_destination_anim"
                             ) { dest ->
                                 when (dest) {
@@ -904,7 +955,11 @@ private fun TendenciaShopApp(
                                                         credentialManager = credentialManager,
                                                         scope = scope,
                                                         onSignOutComplete = {
-                                                            storeViewModel.resetToDefaultSeed()
+                                                            if (publicConfigState != null) {
+                                                                storeViewModel.clearUserSessionState()
+                                                            } else {
+                                                                storeViewModel.resetToDefaultSeed()
+                                                            }
                                                             activeDestination = AppDestination.STORE
                                                         }
                                                     )
@@ -958,6 +1013,7 @@ private fun TendenciaShopApp(
                                                 onUpdateDiscount = commerceViewModel::updateDiscount,
                                                 onToggleDiscount = commerceViewModel::toggleDiscount,
                                                 onDeleteDiscount = commerceViewModel::deleteDiscount,
+                                                onPublishCatalog = commerceViewModel::publishCatalogToAllDevices,
                                                 onRetrySync = commerceViewModel::retryInitialSync,
                                                 onLockPin = commerceViewModel::lockPin,
                                                 onSignOut = {
@@ -970,7 +1026,11 @@ private fun TendenciaShopApp(
                                                         credentialManager = credentialManager,
                                                         scope = scope,
                                                         onSignOutComplete = {
-                                                            storeViewModel.resetToDefaultSeed()
+                                                            if (publicConfigState != null) {
+                                                                storeViewModel.clearUserSessionState()
+                                                            } else {
+                                                                storeViewModel.resetToDefaultSeed()
+                                                            }
                                                             activeDestination = AppDestination.STORE
                                                         }
                                                     )
@@ -992,6 +1052,9 @@ private fun TendenciaShopApp(
                         }
                         AnimatedContent(
                             targetState = activeDestination,
+                            transitionSpec = {
+                                directionalScreenTransition(isForward = targetState.ordinal >= initialState.ordinal)
+                            },
                             label = "guest_destination_anim"
                         ) { dest ->
                             when (dest) {
@@ -1131,8 +1194,13 @@ private fun TendenciaShopApp(
             summary = cartSummary,
             storeConfig = storeConfig,
             availableCoupons = availableCartCoupons,
+            couponFeedback = couponFeedback,
+            onDismissCouponFeedback = storeViewModel::clearCouponFeedback,
             isCloudSynced = currentUser != null,
-            onDismiss = { showCartSheet = false },
+            onDismiss = {
+                storeViewModel.clearCouponFeedback()
+                showCartSheet = false
+            },
             onIncrement = { prod ->
                 (pendingCloudAddToCart ?: storeViewModel::addToCart)(prod, 1)
             },

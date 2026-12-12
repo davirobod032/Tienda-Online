@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.Visibility
@@ -114,6 +115,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -126,8 +128,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -136,15 +142,19 @@ import com.example.data.model.Product
 import com.example.data.model.ProductRatingSummary
 import com.example.data.model.StoreConfig
 import com.example.ui.components.AnimatedFavoriteButton
+import com.example.ui.components.AnimatedNumericRollover
 import com.example.ui.components.CompactStarBadge
 import com.example.ui.components.ProductMediaBox
 import com.example.ui.components.ProductStatusBadge
+import com.example.ui.components.ShopifyInteractiveCard
+import com.example.ui.components.ShopifyStaggeredEntrance
 import com.example.ui.state.ProductSortOrder
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.util.formatCop
 import com.example.util.openExternalUrl
 import com.example.util.openWhatsAppMessage
 import kotlinx.coroutines.launch
+import java.text.Normalizer
 
 @Composable
 fun StorefrontScreen(
@@ -202,6 +212,12 @@ fun StorefrontScreen(
         }
     }
 
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.isNotBlank() && gridState.firstVisibleItemIndex > 0) {
+            gridState.animateScrollToItem(0)
+        }
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val columnCount = remember(maxWidth) {
             ((maxWidth + 12.dp) / 176.dp).toInt().coerceAtLeast(2)
@@ -218,6 +234,13 @@ fun StorefrontScreen(
                     onDismiss = onDismissPromo
                 )
             }
+
+            CatalogSearchBarHeader(
+                searchQuery = searchQuery,
+                resultCount = products.size,
+                onSearchChange = onSearchChange,
+                onSearchSubmit = { focusManager.clearFocus() }
+            )
 
             CatalogCategoryTabs(
                 categories = categories,
@@ -262,55 +285,6 @@ fun StorefrontScreen(
                             .padding(top = if (isCatalogOverview) 4.dp else 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = onSearchChange,
-                        placeholder = {
-                            Text(
-                                text = "Buscar por nombre, categoría o estilo…",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Filled.Search,
-                                contentDescription = "Buscar",
-                                tint = if (searchQuery.isNotBlank()) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        },
-                        trailingIcon = {
-                            AnimatedVisibility(
-                                visible = searchQuery.isNotBlank(),
-                                enter = scaleIn(tween(150)) + fadeIn(tween(150)),
-                                exit = scaleOut(tween(120)) + fadeOut(tween(120))
-                            ) {
-                                IconButton(onClick = { onSearchChange("") }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Close,
-                                        contentDescription = "Limpiar búsqueda"
-                                    )
-                                }
-                            }
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surface,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = ext.cardBorder
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp)
-                            .testTag("search_input")
-                    )
 
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 16.dp),
@@ -322,6 +296,14 @@ fun StorefrontScreen(
                             } else {
                                 "Favoritos"
                             }
+                            val favChipScale by animateFloatAsState(
+                                targetValue = if (onlyFavorites) 1.04f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                ),
+                                label = "fav_chip_scale"
+                            )
                             FilterChip(
                                 selected = onlyFavorites,
                                 onClick = onToggleOnlyFavorites,
@@ -339,11 +321,21 @@ fun StorefrontScreen(
                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                     selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
                                 ),
-                                modifier = Modifier.testTag("chip_favorites")
+                                modifier = Modifier
+                                    .scale(favChipScale)
+                                    .testTag("chip_favorites")
                             )
                         }
 
                         item {
+                            val offerChipScale by animateFloatAsState(
+                                targetValue = if (onlyOffers) 1.04f else 1f,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                ),
+                                label = "offer_chip_scale"
+                            )
                             FilterChip(
                                 selected = onlyOffers,
                                 onClick = onToggleOnlyOffers,
@@ -361,7 +353,9 @@ fun StorefrontScreen(
                                     selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
                                     selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
                                 ),
-                                modifier = Modifier.testTag("chip_offers")
+                                modifier = Modifier
+                                    .scale(offerChipScale)
+                                    .testTag("chip_offers")
                             )
                         }
                     }
@@ -381,14 +375,18 @@ fun StorefrontScreen(
                             else ->
                                 "${products.size} producto${if (products.size == 1) "" else "s"} en tendencia"
                         }
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                        AnimatedNumericRollover(
+                            value = statusText,
                             modifier = Modifier.weight(1f)
-                        )
+                        ) { animatedStatus ->
+                            Text(
+                                text = animatedStatus,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -466,8 +464,15 @@ fun StorefrontScreen(
             if (products.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     EmptyCatalogCard(
+                        searchQuery = searchQuery,
+                        selectedCategory = selectedCategory,
                         onlyFavorites = onlyFavorites,
                         onlyOffers = onlyOffers,
+                        onClearSearch = { onSearchChange("") },
+                        onSearchAllCatalog = {
+                            onCategorySelect("Todos")
+                            if (onlyOffers) onToggleOnlyOffers()
+                        },
                         onClearFilters = onClearFilters
                     )
                 }
@@ -477,9 +482,20 @@ fun StorefrontScreen(
                     key = { _, p -> p.id }
                 ) { index, product ->
                     val col = index % columnCount
-                    Box(modifier = Modifier.animateItem()) {
+                    ShopifyStaggeredEntrance(
+                        index = index,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(220),
+                            placementSpec = spring(
+                                dampingRatio = 0.84f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            fadeOutSpec = tween(160)
+                        )
+                    ) {
                         ProductGridCard(
                             product = product,
+                            searchQuery = searchQuery,
                             ratingSummary = ratingSummaries[product.id],
                             isFavorite = favorites.contains(product.id),
                             onToggleFavorite = { onToggleFavorite(product.id) },
@@ -539,6 +555,16 @@ fun StorefrontScreen(
                 }
             }
 
+            val fabInteraction = remember { MutableInteractionSource() }
+            val fabPressed by fabInteraction.collectIsPressedAsState()
+            val fabScale by animateFloatAsState(
+                targetValue = if (fabPressed) 0.94f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "whatsapp_fab_scale"
+            )
             FloatingActionButton(
                 onClick = {
                     openWhatsAppMessage(
@@ -547,10 +573,13 @@ fun StorefrontScreen(
                         message = "Hola ${storeConfig.name}, quiero consultar sobre sus productos."
                     )
                 },
+                interactionSource = fabInteraction,
                 containerColor = ext.whatsapp,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(99.dp),
-                modifier = Modifier.testTag("whatsapp_fab")
+                modifier = Modifier
+                    .scale(fabScale)
+                    .testTag("whatsapp_fab")
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 18.dp),
@@ -605,6 +634,105 @@ private fun PromoBanner(
 }
 
 @Composable
+private fun CatalogSearchBarHeader(
+    searchQuery: String,
+    resultCount: Int,
+    onSearchChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit
+) {
+    val ext = LocalTendenciaColors.current
+    var isFocused by remember { mutableStateOf(false) }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchChange,
+            placeholder = {
+                Text(
+                    text = "Buscar productos por nombre o descripción…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Filled.Search,
+                    contentDescription = "Buscar productos",
+                    tint = if (isFocused || searchQuery.isNotBlank()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            },
+            trailingIcon = {
+                AnimatedVisibility(
+                    visible = searchQuery.isNotBlank(),
+                    enter = scaleIn(tween(150)) + fadeIn(tween(150)),
+                    exit = scaleOut(tween(120)) + fadeOut(tween(120))
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(end = 4.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = if (resultCount > 0) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.errorContainer
+                            }
+                        ) {
+                            Text(
+                                text = resultCount.toString(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (resultCount > 0) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onSearchChange("") },
+                            modifier = Modifier.testTag("clear_search_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Limpiar búsqueda"
+                            )
+                        }
+                    }
+                }
+            },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+            shape = RoundedCornerShape(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surface,
+                unfocusedContainerColor = ext.subtleSurface.copy(alpha = 0.72f),
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = ext.cardBorder
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .onFocusChanged { isFocused = it.isFocused }
+                .testTag("search_input")
+        )
+    }
+}
+
+@Composable
 private fun CatalogCategoryTabs(
     categories: List<String>,
     categoryCounts: Map<String, Int>,
@@ -647,6 +775,14 @@ private fun CatalogCategoryTabs(
                     val isSelected = cat == selectedCategory
                     val count = categoryCounts[cat] ?: 0
                     val icon = remember(cat) { categoryTabIcon(cat) }
+                    val tabIconScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.14f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "cat_tab_icon_$cat"
+                    )
 
                     Tab(
                         selected = isSelected,
@@ -662,7 +798,9 @@ private fun CatalogCategoryTabs(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .scale(tabIconScale)
                                 )
                                 Text(
                                     text = cat,
@@ -678,17 +816,21 @@ private fun CatalogCategoryTabs(
                                             ext.subtleSurface
                                         }
                                     ) {
-                                        Text(
-                                            text = count.toString(),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isSelected) {
-                                                MaterialTheme.colorScheme.primary
-                                            } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
+                                        AnimatedNumericRollover(
+                                            value = count.toString(),
                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                                        )
+                                        ) { animatedCount ->
+                                            Text(
+                                                text = animatedCount,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSelected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -831,11 +973,11 @@ private fun TrustPillCard(
     subtitle: String,
     borderColor: Color
 ) {
-    Surface(
+    ShopifyInteractiveCard(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, borderColor),
-        tonalElevation = 1.dp
+        defaultBorderColor = borderColor,
+        defaultElevation = 1.dp,
+        hoverElevation = 5.dp
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -875,6 +1017,7 @@ private fun TrustPillCard(
 @Composable
 private fun ProductGridCard(
     product: Product,
+    searchQuery: String,
     ratingSummary: ProductRatingSummary?,
     isFavorite: Boolean,
     onToggleFavorite: () -> Unit,
@@ -1075,15 +1218,23 @@ private fun ProductGridCard(
                     Spacer(Modifier.width(6.dp))
                     CompactStarBadge(summary = ratingSummary)
                 }
+                val highlightBg = MaterialTheme.colorScheme.primaryContainer
+                val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+                val highlightedName = remember(product.name, searchQuery, highlightBg, highlightFg) {
+                    buildHighlightedText(product.name, searchQuery, highlightBg, highlightFg)
+                }
+                val highlightedDescription = remember(product.description, searchQuery, highlightBg, highlightFg) {
+                    buildHighlightedText(product.description, searchQuery, highlightBg, highlightFg)
+                }
                 Text(
-                    text = product.name,
+                    text = highlightedName,
                     style = MaterialTheme.typography.titleSmall,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     minLines = 2
                 )
                 Text(
-                    text = product.description,
+                    text = highlightedDescription,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 2,
@@ -1172,13 +1323,77 @@ private fun ProductGridCard(
     }
 }
 
+private val SEARCH_COMBINING_MARKS_REGEX = "\\p{InCombiningDiacriticalMarks}+".toRegex()
+
+private fun buildHighlightedText(
+    text: String,
+    query: String,
+    highlightBg: Color,
+    highlightFg: Color
+): AnnotatedString {
+    val cleanQuery = Normalizer.normalize(query.trim(), Normalizer.Form.NFD)
+        .replace(SEARCH_COMBINING_MARKS_REGEX, "")
+        .lowercase()
+    val tokens = cleanQuery.split(Regex("\\s+")).filter { it.isNotBlank() }.distinct()
+    if (tokens.isEmpty() || text.isEmpty()) return AnnotatedString(text)
+
+    val normBuilder = StringBuilder(text.length)
+    val origIndexMap = ArrayList<Int>(text.length)
+    for (i in text.indices) {
+        val normChar = Normalizer.normalize(text[i].toString(), Normalizer.Form.NFD)
+            .replace(SEARCH_COMBINING_MARKS_REGEX, "")
+            .lowercase()
+        for (c in normChar) {
+            normBuilder.append(c)
+            origIndexMap.add(i)
+        }
+    }
+    val normText = normBuilder.toString()
+    if (normText.isEmpty()) return AnnotatedString(text)
+
+    return buildAnnotatedString {
+        append(text)
+        tokens.forEach { token ->
+            var searchStart = 0
+            while (searchStart < normText.length) {
+                val foundIdx = normText.indexOf(token, startIndex = searchStart)
+                if (foundIdx < 0) break
+                val matchEndNorm = foundIdx + token.length - 1
+                if (matchEndNorm < origIndexMap.size) {
+                    val origStart = origIndexMap[foundIdx]
+                    val origEnd = (origIndexMap[matchEndNorm] + 1).coerceAtMost(text.length)
+                    if (origStart < origEnd) {
+                        addStyle(
+                            style = SpanStyle(
+                                background = highlightBg,
+                                color = highlightFg,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            start = origStart,
+                            end = origEnd
+                        )
+                    }
+                }
+                searchStart = foundIdx + token.length
+            }
+        }
+    }
+}
+
 @Composable
 private fun EmptyCatalogCard(
+    searchQuery: String,
+    selectedCategory: String,
     onlyFavorites: Boolean,
     onlyOffers: Boolean,
+    onClearSearch: () -> Unit,
+    onSearchAllCatalog: () -> Unit,
     onClearFilters: () -> Unit
 ) {
     val ext = LocalTendenciaColors.current
+    val hasActiveSearch = searchQuery.isNotBlank()
+    val hasSecondaryConstraint = selectedCategory != "Todos" || onlyFavorites || onlyOffers
+
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -1196,6 +1411,7 @@ private fun EmptyCatalogCard(
         ) {
             Icon(
                 imageVector = when {
+                    hasActiveSearch -> Icons.Filled.SearchOff
                     onlyFavorites -> Icons.Outlined.FavoriteBorder
                     onlyOffers -> Icons.Outlined.LocalOffer
                     else -> Icons.Outlined.Inventory2
@@ -1206,23 +1422,43 @@ private fun EmptyCatalogCard(
             )
             Text(
                 text = when {
+                    hasActiveSearch -> "Sin resultados para \"${searchQuery.trim()}\""
                     onlyFavorites -> "Aún no tienes favoritos"
                     onlyOffers -> "Sin ofertas con estos filtros"
                     else -> "Sin resultados"
                 },
-                style = MaterialTheme.typography.titleMedium
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center
             )
             Text(
                 text = when {
+                    hasActiveSearch -> "No encontramos productos cuyo nombre o descripción coincida con tu búsqueda."
                     onlyFavorites -> "Toca el corazón en los productos que te gusten para guardarlos aquí."
                     onlyOffers -> "Prueba quitando filtros o explora todo el catálogo."
                     else -> "Prueba con otra palabra clave o cambia de categoría."
                 },
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
-            OutlinedButton(onClick = onClearFilters) {
-                Text("Ver todo el catálogo")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (hasActiveSearch && hasSecondaryConstraint) {
+                    Button(onClick = onSearchAllCatalog) {
+                        Text("Buscar en todo")
+                    }
+                    OutlinedButton(onClick = onClearSearch) {
+                        Text("Limpiar búsqueda")
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = if (hasActiveSearch) onClearSearch else onClearFilters
+                    ) {
+                        Text(if (hasActiveSearch) "Limpiar búsqueda" else "Ver todo el catálogo")
+                    }
+                }
             }
         }
     }
@@ -1266,11 +1502,12 @@ private fun PolicyCard(
     body: String,
     borderColor: Color
 ) {
-    Surface(
+    ShopifyInteractiveCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, borderColor)
+        defaultBorderColor = borderColor,
+        defaultElevation = 1.dp,
+        hoverElevation = 4.dp
     ) {
         Row(
             modifier = Modifier.padding(14.dp),

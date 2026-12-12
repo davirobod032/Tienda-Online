@@ -3,7 +3,16 @@ package com.example.ui.screens
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,15 +25,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Store
@@ -32,6 +43,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -59,12 +74,23 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.Product
 import com.example.data.model.StoreConfig
+import com.example.ui.components.AnimatedNumericRollover
 import com.example.ui.components.ProductMediaBox
 import com.example.ui.components.ShopifyAppearanceCard
+import com.example.ui.components.ShopifyInteractiveCard
+import com.example.ui.components.ShopifyStaggeredEntrance
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.ui.theme.ThemePreference
 import com.example.util.formatCop
 import com.example.util.saveResizedProductImage
+
+private enum class InventoryFilter(val label: String) {
+    ALL("Todos"),
+    LOW("Stock bajo"),
+    OUT("Agotados"),
+    HEALTHY("Saludable")
+}
 
 @Composable
 fun AdminProductsTab(
@@ -81,15 +107,37 @@ fun AdminProductsTab(
 ) {
     val ext = LocalTendenciaColors.current
     var search by remember { mutableStateOf("") }
+    var selectedFilter by remember { mutableStateOf(InventoryFilter.ALL) }
     var showAddSheet by remember { mutableStateOf(false) }
     var editingProduct by remember { mutableStateOf<Product?>(null) }
     var deletingProduct by remember { mutableStateOf<Product?>(null) }
     var showStoreConfigSheet by remember { mutableStateOf(false) }
 
-    val filtered = remember(products, search) {
+    val totalUnits = remember(products) { products.sumOf { (it.stock ?: 0L).coerceAtLeast(0L) } }
+    val lowStockCount = remember(products, storeConfig.lowStock) {
+        products.count { it.stock != null && it.stock in 1L..storeConfig.lowStock }
+    }
+    val outOfStockCount = remember(products) {
+        products.count { it.stock != null && it.stock <= 0L }
+    }
+    val inventoryRetailValue = remember(products) {
+        products.sumOf { (it.stock ?: 0L).coerceAtLeast(0L) * it.price }
+    }
+
+    val filtered = remember(products, search, selectedFilter, storeConfig.lowStock) {
         val q = search.trim().lowercase()
-        if (q.isBlank()) products else products.filter {
-            it.name.lowercase().contains(q) || it.category.lowercase().contains(q)
+        products.filter { prod ->
+            val matchesQuery = q.isBlank() ||
+                prod.name.lowercase().contains(q) ||
+                prod.category.lowercase().contains(q)
+            val stockQty = prod.stock
+            val matchesFilter = when (selectedFilter) {
+                InventoryFilter.ALL -> true
+                InventoryFilter.LOW -> stockQty != null && stockQty <= storeConfig.lowStock
+                InventoryFilter.OUT -> stockQty != null && stockQty <= 0L
+                InventoryFilter.HEALTHY -> stockQty == null || stockQty > storeConfig.lowStock
+            }
+            matchesQuery && matchesFilter
         }
     }
 
@@ -98,6 +146,50 @@ fun AdminProductsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Inventario y catálogo",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Control de existencias, valorización y ajustes rápidos",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InventoryKpiCard(
+                    title = "SKUs",
+                    value = products.size.toString(),
+                    subtitle = if (outOfStockCount > 0) "$outOfStockCount agot." else "Activos",
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(0.85f)
+                )
+                InventoryKpiCard(
+                    title = "Unidades",
+                    value = totalUnits.toString(),
+                    subtitle = "$lowStockCount bajo stock",
+                    accentColor = if (lowStockCount + outOfStockCount > 0) ext.warning else ext.success,
+                    modifier = Modifier.weight(0.95f)
+                )
+                InventoryKpiCard(
+                    title = "Valor stock",
+                    value = formatCop(inventoryRetailValue),
+                    subtitle = "Precio venta",
+                    accentColor = ext.success,
+                    modifier = Modifier.weight(1.25f)
+                )
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -130,86 +222,200 @@ fun AdminProductsTab(
         }
 
         item {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                placeholder = { Text("Buscar en catálogo (${products.size})…") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    placeholder = { Text("Buscar en inventario (${products.size})…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    InventoryFilter.entries.forEach { filter ->
+                        val count = when (filter) {
+                            InventoryFilter.ALL -> products.size
+                            InventoryFilter.LOW -> products.count { it.stock != null && it.stock <= storeConfig.lowStock }
+                            InventoryFilter.OUT -> outOfStockCount
+                            InventoryFilter.HEALTHY -> products.count { it.stock == null || it.stock > storeConfig.lowStock }
+                        }
+                        FilterChip(
+                            selected = selectedFilter == filter,
+                            onClick = { selectedFilter = filter },
+                            label = { Text("${filter.label} ($count)") },
+                            shape = RoundedCornerShape(99.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                                selectedLabelColor = MaterialTheme.colorScheme.background
+                            )
+                        )
+                    }
+                }
+            }
         }
 
         if (filtered.isEmpty()) {
             item {
-                PanelCard(title = "Catálogo") {
+                PanelCard(title = "Inventario") {
                     Text(
-                        text = "No se encontraron productos.",
+                        text = "No se encontraron productos para este filtro.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         } else {
-            items(filtered, key = { it.id }) { prod ->
-                val isLow = prod.stock != null && prod.stock <= storeConfig.lowStock
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .animateItem()
+            itemsIndexed(filtered, key = { _, p -> p.id }) { index, prod ->
+                val stockQty = prod.stock
+                val isOut = stockQty != null && stockQty <= 0L
+                val isLow = stockQty != null && stockQty in 1L..storeConfig.lowStock
+                val (stockBg, stockFg, stockText) = when {
+                    isOut -> Triple(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.error, "Agotado (0)")
+                    isLow -> Triple(ext.warningContainer, ext.warning, "Bajo ($stockQty u.)")
+                    stockQty == null -> Triple(ext.subtleSurface, MaterialTheme.colorScheme.onSurfaceVariant, "Ilimitado ∞")
+                    else -> Triple(ext.successContainer, ext.success, "Stock: $stockQty u.")
+                }
+
+                ShopifyStaggeredEntrance(
+                    index = index,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(220),
+                        placementSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        fadeOutSpec = tween(160)
+                    )
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ShopifyInteractiveCard(
+                        onClick = { editingProduct = prod },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        ProductMediaBox(
-                            product = prod,
-                            emojiSize = 26.sp,
-                            modifier = Modifier
-                                .size(56.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = prod.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${prod.category} · Stock: ${prod.stock?.toString() ?: "∞"}${if (isLow) " ⚠" else ""}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (isLow) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = formatCop(prod.price),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                ProductMediaBox(
+                                    product = prod,
+                                    emojiSize = 26.sp,
+                                    modifier = Modifier
+                                        .size(56.dp)
+                                        .clip(RoundedCornerShape(12.dp))
                                 )
-                                Text(
-                                    text = "Margen +${formatCop(prod.unitMargin)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = ext.success
-                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = prod.name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = prod.category,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = stockBg
+                                        ) {
+                                            Text(
+                                                text = stockText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = stockFg,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = formatCop(prod.price),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Margen +${formatCop(prod.unitMargin)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = ext.success
+                                        )
+                                    }
+                                }
+                                IconButton(onClick = { editingProduct = prod }) {
+                                    Icon(Icons.Filled.Edit, contentDescription = "Editar producto")
+                                }
+                                IconButton(onClick = { deletingProduct = prod }) {
+                                    Icon(
+                                        Icons.Filled.DeleteOutline,
+                                        contentDescription = "Eliminar producto",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
-                        }
-                        IconButton(onClick = { editingProduct = prod }) {
-                            Icon(Icons.Filled.Edit, contentDescription = "Editar producto")
-                        }
-                        IconButton(onClick = { deletingProduct = prod }) {
-                            Icon(
-                                Icons.Filled.DeleteOutline,
-                                contentDescription = "Eliminar producto",
-                                tint = MaterialTheme.colorScheme.error
-                            )
+
+                            if (stockQty != null) {
+                                HorizontalDivider(color = ext.cardBorder)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Ajuste rápido de stock",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val next = (stockQty - 1L).coerceAtLeast(0L)
+                                                onUpdateProduct(prod.copy(stock = next))
+                                            },
+                                            enabled = stockQty > 0L,
+                                            shape = RoundedCornerShape(99.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(32.dp)
+                                        ) {
+                                            Text("-1", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                onUpdateProduct(prod.copy(stock = stockQty + 1L))
+                                            },
+                                            shape = RoundedCornerShape(99.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(32.dp)
+                                        ) {
+                                            Text("+1", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                onUpdateProduct(prod.copy(stock = stockQty + 5L))
+                                            },
+                                            shape = RoundedCornerShape(99.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            modifier = Modifier.height(32.dp)
+                                        ) {
+                                            Text("+5", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = ext.success)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -280,6 +486,53 @@ fun AdminProductsTab(
     }
 }
 
+@Composable
+private fun InventoryKpiCard(
+    title: String,
+    value: String,
+    subtitle: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    ShopifyInteractiveCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        defaultElevation = 1.dp,
+        hoverElevation = 4.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            AnimatedNumericRollover(value = value) { animatedVal ->
+                Text(
+                    text = animatedVal,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ProductEditorSheet(
@@ -328,6 +581,57 @@ private fun ProductEditorSheet(
                 style = MaterialTheme.typography.headlineSmall
             )
 
+            val previewProduct = remember(imageUri, emoji, name) {
+                Product(
+                    id = initial?.id ?: "preview",
+                    name = name.ifBlank { "Vista previa" },
+                    emoji = emoji.ifBlank { "📦" },
+                    imageUri = imageUri
+                )
+            }
+            AnimatedVisibility(
+                visible = !imageUri.isNullOrBlank(),
+                enter = expandVertically() + fadeIn(tween(200)),
+                exit = shrinkVertically() + fadeOut(tween(150))
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    ProductMediaBox(
+                        product = previewProduct,
+                        emojiSize = 36.sp,
+                        modifier = Modifier
+                            .size(84.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (imageUri?.startsWith("data:") == true) {
+                                "Foto optimizada lista para todos los dispositivos"
+                            } else {
+                                "Imagen enlazada lista para sincronizar"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = LocalTendenciaColors.current.success,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = { imageUri = null },
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Quitar foto", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
+            }
+
             OutlinedButton(
                 onClick = {
                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -339,6 +643,23 @@ private fun ProductEditorSheet(
                 Spacer(Modifier.width(8.dp))
                 Text(if (imageUri.isNullOrBlank()) "Subir foto desde galería" else "Foto cargada ✓ (toca para cambiar)")
             }
+
+            val isDataImage = imageUri?.startsWith("data:", ignoreCase = true) == true
+            OutlinedTextField(
+                value = if (isDataImage) "" else imageUri.orEmpty(),
+                onValueChange = { url ->
+                    val cleaned = url.trim()
+                    imageUri = cleaned.takeIf { it.isNotBlank() }
+                },
+                label = { Text("O pega URL de imagen (https://...)") },
+                placeholder = {
+                    Text(if (isDataImage) "Foto subida desde galería adjunta" else "https://ejemplo.com/foto.jpg")
+                },
+                leadingIcon = { Icon(Icons.Filled.Link, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
 
             OutlinedTextField(
                 value = name,

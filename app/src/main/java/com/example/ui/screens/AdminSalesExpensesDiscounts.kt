@@ -1,6 +1,12 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,7 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -25,6 +31,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,6 +39,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,16 +57,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.model.Expense
 import com.example.data.model.Product
 import com.example.data.model.Sale
 import com.example.data.model.SaleStatus
+import com.example.ui.components.AnimatedNumericRollover
+import com.example.ui.components.ShopifyInteractiveCard
+import com.example.ui.components.ShopifyStaggeredEntrance
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.util.formatCop
@@ -81,12 +94,72 @@ fun AdminSalesTab(
     var showAddSheet by remember { mutableStateOf(false) }
     var editingSale by remember { mutableStateOf<Sale?>(null) }
     var deletingSale by remember { mutableStateOf<Sale?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
+    var statusFilter by remember { mutableStateOf<SaleStatus?>(null) }
+
+    val validSales = remember(sales) { sales.filter { it.statusEnum != SaleStatus.CANCELADO } }
+    val totalRevenue = remember(validSales) { validSales.sumOf { it.total } }
+    val totalProfit = remember(validSales) { validSales.sumOf { it.profit } }
+    val pendingCount = remember(sales) { sales.count { it.statusEnum == SaleStatus.PENDIENTE } }
+
+    val filteredSales = remember(sales, searchQuery, statusFilter) {
+        val q = searchQuery.trim().lowercase()
+        sales.filter { s ->
+            val matchesStatus = statusFilter == null || s.statusEnum == statusFilter
+            val matchesQuery = q.isBlank() ||
+                s.productName.lowercase().contains(q) ||
+                s.customer.lowercase().contains(q) ||
+                s.tracking.lowercase().contains(q)
+            matchesStatus && matchesQuery
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Ventas y pedidos",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Gestiona estados de envío, márgenes y exporta reportes",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AdminMiniKpiCard(
+                    label = "Ingresos",
+                    value = formatCop(totalRevenue),
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1.1f)
+                )
+                AdminMiniKpiCard(
+                    label = "Utilidad",
+                    value = formatCop(totalProfit),
+                    accentColor = if (totalProfit >= 0L) ext.success else MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1.1f)
+                )
+                AdminMiniKpiCard(
+                    label = "Pendientes",
+                    value = pendingCount.toString(),
+                    accentColor = if (pendingCount > 0) ext.warning else ext.success,
+                    modifier = Modifier.weight(0.75f)
+                )
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -117,100 +190,161 @@ fun AdminSalesTab(
             }
         }
 
-        if (sales.isEmpty()) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Buscar cliente, producto o código…") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = statusFilter == null,
+                        onClick = { statusFilter = null },
+                        label = { Text("Todas (${sales.size})") },
+                        shape = RoundedCornerShape(99.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                            selectedLabelColor = MaterialTheme.colorScheme.background
+                        )
+                    )
+                    SaleStatus.entries.forEach { st ->
+                        val count = sales.count { it.statusEnum == st }
+                        FilterChip(
+                            selected = statusFilter == st,
+                            onClick = { statusFilter = if (statusFilter == st) null else st },
+                            label = { Text("${st.label} ($count)") },
+                            shape = RoundedCornerShape(99.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                                selectedLabelColor = MaterialTheme.colorScheme.background
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (filteredSales.isEmpty()) {
             item {
                 PanelCard(title = "Historial de ventas") {
                     Text(
-                        text = "Aún no hay ventas registradas.",
+                        text = if (sales.isEmpty()) "Aún no hay ventas registradas." else "Sin ventas para este filtro.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         } else {
-            items(sales, key = { it.id }) { sale ->
+            itemsIndexed(filteredSales, key = { _, s -> s.id }) { index, sale ->
                 var statusMenuOpen by remember { mutableStateOf(false) }
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                    modifier = Modifier.fillMaxWidth()
+                ShopifyStaggeredEntrance(
+                    index = index,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(220),
+                        placementSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        fadeOutSpec = tween(160)
+                    )
                 ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ShopifyInteractiveCard(
+                        onClick = { editingSale = sale },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${sale.qty}x ${sale.productName}",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${sale.date} · ${sale.customer.ifBlank { "Sin nombre" }}${if (sale.tracking.isNotBlank()) " · ${sale.tracking}" else ""}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = formatCop(sale.total),
-                                    fontFamily = JetBrainsMonoFamily,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = "Utilidad ${formatCop(sale.profit)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (sale.profit >= 0L) ext.success else MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box {
-                                OutlinedButton(
-                                    onClick = { statusMenuOpen = true },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    shape = RoundedCornerShape(99.dp)
-                                ) {
-                                    Text(sale.statusEnum.label, style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${sale.qty}x ${sale.productName}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${sale.date} · ${sale.customer.ifBlank { "Sin nombre" }}${if (sale.tracking.isNotBlank()) " · ${sale.tracking}" else ""}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                DropdownMenu(
-                                    expanded = statusMenuOpen,
-                                    onDismissRequest = { statusMenuOpen = false }
-                                ) {
-                                    SaleStatus.entries.forEach { st ->
-                                        DropdownMenuItem(
-                                            text = { Text(st.label) },
-                                            onClick = {
-                                                statusMenuOpen = false
-                                                onUpdateStatus(sale.id, st)
-                                            }
-                                        )
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text(
+                                        text = formatCop(sale.total),
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Utilidad ${formatCop(sale.profit)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (sale.profit >= 0L) ext.success else MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { statusMenuOpen = true },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        shape = RoundedCornerShape(99.dp)
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = sale.statusEnum.label,
+                                            transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(130))) },
+                                            label = "sale_status_label"
+                                        ) { statusLabel ->
+                                            Text(statusLabel, style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = statusMenuOpen,
+                                        onDismissRequest = { statusMenuOpen = false }
+                                    ) {
+                                        SaleStatus.entries.forEach { st ->
+                                            DropdownMenuItem(
+                                                text = { Text(st.label) },
+                                                onClick = {
+                                                    statusMenuOpen = false
+                                                    onUpdateStatus(sale.id, st)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
-                            }
 
-                            Row {
-                                IconButton(onClick = { editingSale = sale }) {
-                                    Icon(Icons.Filled.Edit, contentDescription = "Editar venta")
-                                }
-                                IconButton(onClick = { deletingSale = sale }) {
-                                    Icon(
-                                        Icons.Filled.DeleteOutline,
-                                        contentDescription = "Eliminar venta",
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
+                                Row {
+                                    IconButton(onClick = { editingSale = sale }) {
+                                        Icon(Icons.Filled.Edit, contentDescription = "Editar venta")
+                                    }
+                                    IconButton(onClick = { deletingSale = sale }) {
+                                        Icon(
+                                            Icons.Filled.DeleteOutline,
+                                            contentDescription = "Eliminar venta",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -436,13 +570,65 @@ fun AdminExpensesTab(
     var concept by remember { mutableStateOf("") }
     var category by remember { mutableStateOf(categories.first()) }
     var amount by remember { mutableStateOf("") }
+    var selectedHistoryFilter by remember { mutableStateOf<String?>(null) }
     var deletingExpense by remember { mutableStateOf<Expense?>(null) }
+
+    val totalExpenses = remember(expenses) { expenses.sumOf { it.amount } }
+    val topCategory = remember(expenses) {
+        expenses.groupBy { it.category }
+            .maxByOrNull { (_, list) -> list.sumOf { it.amount } }
+            ?.key ?: "Sin datos"
+    }
+    val filteredExpenses = remember(expenses, selectedHistoryFilter) {
+        if (selectedHistoryFilter == null) expenses else expenses.filter { it.category == selectedHistoryFilter }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "Gastos operativos",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "Registra pauta, envíos y costos fijos del negocio",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AdminMiniKpiCard(
+                    label = "Total gastado",
+                    value = formatCop(totalExpenses),
+                    accentColor = ext.warning,
+                    modifier = Modifier.weight(1.25f)
+                )
+                AdminMiniKpiCard(
+                    label = "Registros",
+                    value = expenses.size.toString(),
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(0.75f)
+                )
+                AdminMiniKpiCard(
+                    label = "Mayor rubro",
+                    value = topCategory,
+                    accentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
         item {
             PanelCard(title = "Registrar gasto") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -505,66 +691,110 @@ fun AdminExpensesTab(
         }
 
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Historial (${expenses.size})", style = MaterialTheme.typography.titleMedium)
-                OutlinedButton(
-                    onClick = { shareExpensesCsv(context, expenses) },
-                    enabled = expenses.isNotEmpty()
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("CSV")
+                    Text("Historial (${filteredExpenses.size})", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(
+                        onClick = { shareExpensesCsv(context, expenses) },
+                        enabled = expenses.isNotEmpty()
+                    ) {
+                        Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("CSV")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedHistoryFilter == null,
+                        onClick = { selectedHistoryFilter = null },
+                        label = { Text("Todos (${expenses.size})") },
+                        shape = RoundedCornerShape(99.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                            selectedLabelColor = MaterialTheme.colorScheme.background
+                        )
+                    )
+                    categories.forEach { cat ->
+                        val count = expenses.count { it.category == cat }
+                        FilterChip(
+                            selected = selectedHistoryFilter == cat,
+                            onClick = { selectedHistoryFilter = if (selectedHistoryFilter == cat) null else cat },
+                            label = { Text("$cat ($count)") },
+                            shape = RoundedCornerShape(99.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.onBackground,
+                                selectedLabelColor = MaterialTheme.colorScheme.background
+                            )
+                        )
+                    }
                 }
             }
         }
 
-        if (expenses.isEmpty()) {
+        if (filteredExpenses.isEmpty()) {
             item {
                 PanelCard(title = "Sin registros") {
                     Text(
-                        "Aún no hay gastos registrados.",
+                        if (expenses.isEmpty()) "Aún no hay gastos registrados." else "Sin gastos en esta categoría.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
         } else {
-            items(expenses, key = { it.id }) { exp ->
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, ext.cardBorder),
-                    modifier = Modifier.fillMaxWidth()
+            itemsIndexed(filteredExpenses, key = { _, e -> e.id }) { index, exp ->
+                ShopifyStaggeredEntrance(
+                    index = index,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(220),
+                        placementSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        fadeOutSpec = tween(160)
+                    )
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    ShopifyInteractiveCard(
+                        shape = RoundedCornerShape(14.dp),
+                        defaultElevation = 1.dp,
+                        hoverElevation = 4.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(exp.concept, style = MaterialTheme.typography.titleSmall)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(exp.concept, style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${exp.date} · ${exp.category}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Text(
-                                "${exp.date} · ${exp.category}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = formatCop(exp.amount),
+                                fontFamily = JetBrainsMonoFamily,
+                                fontWeight = FontWeight.Bold
                             )
-                        }
-                        Text(
-                            text = formatCop(exp.amount),
-                            fontFamily = JetBrainsMonoFamily,
-                            fontWeight = FontWeight.Bold
-                        )
-                        IconButton(onClick = { deletingExpense = exp }) {
-                            Icon(
-                                Icons.Filled.DeleteOutline,
-                                contentDescription = "Eliminar gasto",
-                                tint = MaterialTheme.colorScheme.error
-                            )
+                            IconButton(onClick = { deletingExpense = exp }) {
+                                Icon(
+                                    Icons.Filled.DeleteOutline,
+                                    contentDescription = "Eliminar gasto",
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            }
                         }
                     }
                 }
@@ -592,6 +822,45 @@ fun AdminExpensesTab(
                 TextButton(onClick = { deletingExpense = null }) { Text("Cancelar") }
             }
         )
+    }
+}
+
+@Composable
+private fun AdminMiniKpiCard(
+    label: String,
+    value: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    ShopifyInteractiveCard(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        defaultElevation = 1.dp,
+        hoverElevation = 4.dp
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            AnimatedNumericRollover(value = value) { animatedVal ->
+                Text(
+                    text = animatedVal,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                    color = accentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

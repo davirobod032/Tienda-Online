@@ -437,3 +437,180 @@ test("Discounts: configurable fields, percent<=100 check, usage increment, optio
   );
 });
 
+test("Public storefront: anyone can read across devices, only admin/owner writes, secrets rejected", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "tkplayers151@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "customer@example.com",
+    email_verified: true,
+  }).firestore();
+  const created = new Date(Date.now() - 10000);
+
+  // Admin publishes public storefront config (without adminPin)
+  await assertSucceeds(
+    aliceDb.collection("storefront").doc("main").set({
+      ownerId: ALICE_UID,
+      name: "Tendencia Shop",
+      whatsapp: "573000000000",
+      promo: "Envío gratis hoy",
+      envios: "Todo el país",
+      pagos: "Contraentrega",
+      cambios: "30 días",
+      freeShipOver: 80000,
+      shipFlat: 6000,
+      lowStock: 5,
+      instagram: "tendencia",
+      tiktok: "tendencia",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject leaking adminPin onto public storefront config
+  await assertFails(
+    aliceDb.collection("storefront").doc("alt").set({
+      ownerId: ALICE_UID,
+      name: "Leak Test",
+      whatsapp: "573000000000",
+      promo: "",
+      envios: "",
+      pagos: "",
+      cambios: "",
+      freeShipOver: 0,
+      shipFlat: 0,
+      lowStock: 5,
+      instagram: "",
+      tiktok: "",
+      adminPin: "2398",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Non-admin user cannot overwrite storefront config or upload catalog products
+  await assertFails(
+    bobDb.collection("storefront").doc("main").update({
+      promo: "Hackeado",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Admin publishes product with compact base64 data URI (no supplier cost exposed)
+  const sampleBase64Uri = "data:image/jpeg;base64," + "A".repeat(4000);
+  await assertSucceeds(
+    aliceDb.collection("storefront").doc("main").collection("products").doc("p_pub_1").set({
+      userId: ALICE_UID,
+      name: "Bolso Minimalista",
+      category: "Moda",
+      description: "Disponible en todos los dispositivos",
+      price: 65000,
+      emoji: "👜",
+      imageUri: sampleBase64Uri,
+      stock: 10,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject supplier cost field on public product
+  await assertFails(
+    aliceDb.collection("storefront").doc("main").collection("products").doc("p_pub_leak").set({
+      userId: ALICE_UID,
+      name: "Con costo",
+      category: "Moda",
+      description: "No permitido",
+      price: 50000,
+      cost: 20000,
+      emoji: "📦",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Reject non-admin creating/deleting public products
+  await assertFails(
+    bobDb.collection("storefront").doc("main").collection("products").doc("p_bob").set({
+      userId: BOB_UID,
+      name: "Fake",
+      category: "Moda",
+      description: "",
+      price: 1000,
+      emoji: "📦",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Admin publishes coupon
+  await assertSucceeds(
+    aliceDb.collection("storefront").doc("main").collection("discounts").doc("d_pub_1").set({
+      userId: ALICE_UID,
+      code: "GLOBAL15",
+      discountType: "percent",
+      value: 15,
+      minAmount: 50000,
+      active: true,
+      showInCart: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Unauthenticated guest & other customer devices can read storefront, products, discounts, reviews
+  await assertSucceeds(unauthDb.collection("storefront").doc("main").get());
+  await assertSucceeds(unauthDb.collection("storefront").doc("main").collection("products").get());
+  await assertSucceeds(unauthDb.collection("storefront").doc("main").collection("discounts").get());
+  await assertSucceeds(unauthDb.collection("storefront").doc("main").collection("reviews").get());
+  await assertSucceeds(bobDb.collection("storefront").doc("main").collection("products").get());
+
+  // Guest write still denied
+  await assertFails(
+    unauthDb.collection("storefront").doc("main").collection("products").doc("p_guest").set({
+      userId: "anon",
+      name: "No",
+      category: "Moda",
+      description: "",
+      price: 1000,
+      emoji: "📦",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Signed-in customer can post a review for themselves and decrement stock on order
+  await assertSucceeds(
+    bobDb.collection("storefront").doc("main").collection("reviews").doc("r_bob_1").set({
+      userId: BOB_UID,
+      productId: "p_pub_1",
+      authorName: "Carlos M.",
+      rating: 5,
+      comment: "Me encantó, llegó perfecto.",
+      date: "2026-12-12",
+      verifiedPurchase: true,
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("storefront").doc("main").collection("products").doc("p_pub_1").update({
+      stock: 9,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  // Customer cannot arbitrarily change product price
+  await assertFails(
+    bobDb.collection("storefront").doc("main").collection("products").doc("p_pub_1").update({
+      price: 1,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  // Author or admin can delete review, another user cannot
+  await assertSucceeds(
+    bobDb.collection("storefront").doc("main").collection("reviews").doc("r_bob_1").delete()
+  );
+});
+
+

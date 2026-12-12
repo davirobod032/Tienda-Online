@@ -60,12 +60,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.draw.scale
 import com.example.data.model.Product
 import com.example.data.model.ProductReview
 import com.example.ui.components.AdminReviewsModerationCard
 import com.example.ui.components.DailySalesBarChartCard
 import com.example.ui.components.PerformanceChartsSection
 import com.example.ui.components.ShopifyAppearanceCard
+import com.example.ui.components.ShopifyInteractiveCard
+import com.example.ui.components.ShopifyStaggeredEntrance
+import com.example.ui.components.WeeklySalesTrendsBarChartCard
 import com.example.ui.state.AdminDashboardMetrics
 import com.example.ui.state.AdminPeriod
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -92,7 +96,9 @@ fun AdminDashboardTab(
     onRestockProduct: (String, Long) -> Unit,
     onDeleteReview: (String) -> Unit,
     onGoToSales: () -> Unit,
+    onGoToExpenses: () -> Unit = {},
     onGoToProducts: () -> Unit,
+    onGoToDiscounts: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTendenciaColors.current
@@ -102,6 +108,88 @@ fun AdminDashboardTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        item {
+            ShopifyStaggeredEntrance(index = 0) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, ext.cardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Métricas de ventas",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "Resumen financiero, pedidos e inventario en vivo",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = ext.successContainer
+                            ) {
+                                Text(
+                                    text = selectedPeriod.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = ext.success,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onGoToSales,
+                                shape = RoundedCornerShape(99.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Ventas (${metrics.orderCount})", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onGoToExpenses,
+                                shape = RoundedCornerShape(99.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Gastos", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onGoToProducts,
+                                shape = RoundedCornerShape(99.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Inventario (${products.size})", style = MaterialTheme.typography.labelMedium)
+                            }
+                            OutlinedButton(
+                                onClick = onGoToDiscounts,
+                                shape = RoundedCornerShape(99.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                            ) {
+                                Text("Cupones", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (metrics.pendingCount > 0) {
             item {
                 AlertBannerCard(
@@ -117,17 +205,19 @@ fun AdminDashboardTab(
         }
 
         item {
-            RealTimeInventoryAlertPanel(
-                lowStockProducts = metrics.lowStockProducts,
-                lowStockThreshold = lowStockThreshold,
-                alertsEnabled = lowStockAlertsEnabled,
-                hasPermission = hasNotificationPermission,
-                onToggleAlerts = onToggleLowStockAlerts,
-                onRequestPermission = onRequestNotificationPermission,
-                onTriggerCheck = onTriggerLowStockCheck,
-                onRestockProduct = onRestockProduct,
-                onGoToProducts = onGoToProducts
-            )
+            ShopifyStaggeredEntrance(index = 0) {
+                RealTimeInventoryAlertPanel(
+                    lowStockProducts = metrics.lowStockProducts,
+                    lowStockThreshold = lowStockThreshold,
+                    alertsEnabled = lowStockAlertsEnabled,
+                    hasPermission = hasNotificationPermission,
+                    onToggleAlerts = onToggleLowStockAlerts,
+                    onRequestPermission = onRequestNotificationPermission,
+                    onTriggerCheck = onTriggerLowStockCheck,
+                    onRestockProduct = onRestockProduct,
+                    onGoToProducts = onGoToProducts
+                )
+            }
         }
 
         item {
@@ -138,8 +228,17 @@ fun AdminDashboardTab(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 AdminPeriod.entries.forEach { period ->
+                    val isSelected = period == selectedPeriod
+                    val chipScale by animateFloatAsState(
+                        targetValue = if (isSelected) 1.04f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "period_chip_scale_${period.name}"
+                    )
                     FilterChip(
-                        selected = period == selectedPeriod,
+                        selected = isSelected,
                         onClick = { onSelectPeriod(period) },
                         label = { Text(period.label) },
                         shape = RoundedCornerShape(99.dp),
@@ -147,13 +246,16 @@ fun AdminDashboardTab(
                             selectedContainerColor = MaterialTheme.colorScheme.onBackground,
                             selectedLabelColor = MaterialTheme.colorScheme.background
                         ),
-                        modifier = Modifier.testTag("period_chip_${period.name}")
+                        modifier = Modifier
+                            .scale(chipScale)
+                            .testTag("period_chip_${period.name}")
                     )
                 }
             }
         }
 
         item {
+            ShopifyStaggeredEntrance(index = 1) {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -208,19 +310,32 @@ fun AdminDashboardTab(
                     )
                 }
             }
+            }
         }
 
         item {
-            DailySalesBarChartCard(
-                dailyPoints = metrics.dailySalesHistory
-            )
+            ShopifyStaggeredEntrance(index = 2) {
+                DailySalesBarChartCard(
+                    dailyPoints = metrics.dailySalesHistory
+                )
+            }
         }
 
         item {
-            PerformanceChartsSection(
-                weeklyPoints = metrics.weeklyChart,
-                dailyPoints = metrics.dailyChart
-            )
+            ShopifyStaggeredEntrance(index = 3) {
+                WeeklySalesTrendsBarChartCard(
+                    weeklyPoints = metrics.weeklySalesTrends
+                )
+            }
+        }
+
+        item {
+            ShopifyStaggeredEntrance(index = 4) {
+                PerformanceChartsSection(
+                    weeklyPoints = metrics.weeklyChart,
+                    dailyPoints = metrics.dailyChart
+                )
+            }
         }
 
         item {
@@ -423,12 +538,11 @@ private fun KpiCard(
     modifier: Modifier = Modifier,
     valueColor: Color = MaterialTheme.colorScheme.onSurface
 ) {
-    val ext = LocalTendenciaColors.current
-    Surface(
+    ShopifyInteractiveCard(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ext.cardBorder)
+        defaultElevation = 1.dp,
+        hoverElevation = 5.dp
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -470,14 +584,13 @@ fun PanelCard(
     trailing: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val ext = LocalTendenciaColors.current
-    Surface(
+    ShopifyInteractiveCard(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(spring(stiffness = Spring.StiffnessMediumLow)),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ext.cardBorder)
+        defaultElevation = 1.dp,
+        hoverElevation = 4.dp
     ) {
         Column(
             modifier = Modifier.padding(16.dp),

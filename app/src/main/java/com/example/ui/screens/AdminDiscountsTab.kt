@@ -1,6 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -68,6 +76,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.Discount
 import com.example.data.model.DiscountType
+import com.example.ui.components.AnimatedNumericRollover
+import com.example.ui.components.ShopifyInteractiveCard
+import com.example.ui.components.ShopifyStaggeredEntrance
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.util.formatCop
@@ -294,20 +305,31 @@ fun AdminDiscountsTab(
                 }
             }
         } else {
-            items(filteredDiscounts, key = { it.id }) { disc ->
-                AdminDiscountCard(
-                    discount = disc,
-                    todayIso = today,
-                    isRecentlyCopied = copiedCode == disc.code,
-                    onCopyCode = {
-                        clipboard.setText(AnnotatedString(disc.code))
-                        copiedCode = disc.code
-                    },
-                    onToggleActive = { onToggleDiscount(disc.id, it) },
-                    onEdit = { editingDiscount = disc },
-                    onDelete = { deletingDiscount = disc },
-                    modifier = Modifier.animateItem()
-                )
+            itemsIndexed(filteredDiscounts, key = { _, d -> d.id }) { index, disc ->
+                ShopifyStaggeredEntrance(
+                    index = index,
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = tween(220),
+                        placementSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        ),
+                        fadeOutSpec = tween(160)
+                    )
+                ) {
+                    AdminDiscountCard(
+                        discount = disc,
+                        todayIso = today,
+                        isRecentlyCopied = copiedCode == disc.code,
+                        onCopyCode = {
+                            clipboard.setText(AnnotatedString(disc.code))
+                            copiedCode = disc.code
+                        },
+                        onToggleActive = { onToggleDiscount(disc.id, it) },
+                        onEdit = { editingDiscount = disc },
+                        onDelete = { deletingDiscount = disc }
+                    )
+                }
             }
         }
 
@@ -370,11 +392,11 @@ private fun CouponKpiCard(
     modifier: Modifier = Modifier
 ) {
     val ext = LocalTendenciaColors.current
-    Surface(
+    ShopifyInteractiveCard(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ext.cardBorder)
+        defaultElevation = 1.dp,
+        hoverElevation = 4.dp
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -387,12 +409,14 @@ private fun CouponKpiCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold,
-                color = accentColor
-            )
+            AnimatedNumericRollover(value = value) { animatedVal ->
+                Text(
+                    text = animatedVal,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accentColor
+                )
+            }
         }
     }
 }
@@ -424,13 +448,14 @@ private fun AdminDiscountCard(
         "${formatCop(discount.value)} OFF"
     }
 
-    Surface(
+    ShopifyInteractiveCard(
+        onClick = onEdit,
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(),
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, ext.cardBorder)
+        defaultElevation = 1.dp,
+        hoverElevation = 5.dp
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -490,17 +515,29 @@ private fun AdminDiscountCard(
                     }
                 }
 
-                Surface(
-                    shape = RoundedCornerShape(99.dp),
-                    color = statusBg
-                ) {
-                    Text(
-                        text = status.label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusFg,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
+                AnimatedContent(
+                    targetState = status,
+                    transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(130))) },
+                    label = "coupon_status_badge"
+                ) { st ->
+                    val (bg, fg) = when (st) {
+                        CouponStatusKind.ACTIVE -> ext.successContainer to ext.success
+                        CouponStatusKind.PAUSED -> ext.subtleSurface to MaterialTheme.colorScheme.onSurfaceVariant
+                        CouponStatusKind.EXPIRED -> ext.warningContainer to ext.warning
+                        CouponStatusKind.EXHAUSTED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = bg
+                    ) {
+                        Text(
+                            text = st.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = fg,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
@@ -875,9 +912,9 @@ private fun DiscountEditorSheet(
                 }
             }
 
-            if (validationError != null) {
+            AnimatedVisibility(visible = validationError != null) {
                 Text(
-                    text = validationError,
+                    text = validationError.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )

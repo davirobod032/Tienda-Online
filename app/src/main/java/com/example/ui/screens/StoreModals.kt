@@ -36,6 +36,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Remove
@@ -92,6 +94,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -106,8 +110,10 @@ import com.example.data.model.OrderLineSnapshot
 import com.example.data.model.Product
 import com.example.data.model.SaleStatus
 import com.example.data.model.StoreConfig
+import com.example.ui.components.AnimatedNumericRollover
 import com.example.ui.components.ProductMediaBox
 import com.example.ui.state.CartSummary
+import com.example.ui.state.CouponFeedback
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.util.buildWhatsAppOrderMessage
@@ -219,6 +225,8 @@ fun CartBottomSheet(
     summary: CartSummary,
     storeConfig: StoreConfig,
     availableCoupons: List<Discount> = emptyList(),
+    couponFeedback: CouponFeedback? = null,
+    onDismissCouponFeedback: () -> Unit = {},
     isCloudSynced: Boolean = false,
     onDismiss: () -> Unit,
     onIncrement: (Product) -> Unit,
@@ -235,6 +243,12 @@ fun CartBottomSheet(
 
     LaunchedEffect(Unit) {
         sheetVisible = true
+    }
+
+    LaunchedEffect(summary.appliedCode) {
+        if (summary.appliedCode != null) {
+            codeInput = ""
+        }
     }
 
     ModalBottomSheet(
@@ -387,7 +401,14 @@ fun CartBottomSheet(
                                         onIncrement = { onIncrement(item.product) },
                                         onDecrement = { onDecrement(item.product.id) },
                                         onRemove = { onRemove(item.product.id) },
-                                        modifier = Modifier.animateItem()
+                                        modifier = Modifier.animateItem(
+                                            fadeInSpec = tween(200),
+                                            placementSpec = spring(
+                                                dampingRatio = 0.84f,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            ),
+                                            fadeOutSpec = tween(150)
+                                        )
                                     )
                                 }
                             }
@@ -401,6 +422,11 @@ fun CartBottomSheet(
                             ) { appliedCode ->
                                 if (appliedCode == null) {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "¿Tienes un cupón promocional?",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -408,28 +434,83 @@ fun CartBottomSheet(
                                         ) {
                                             OutlinedTextField(
                                                 value = codeInput,
-                                                onValueChange = { codeInput = it.uppercase().replace(" ", "") },
+                                                onValueChange = { next ->
+                                                    codeInput = next.uppercase().replace(" ", "").take(30)
+                                                    if (couponFeedback != null) onDismissCouponFeedback()
+                                                },
                                                 placeholder = { Text("Código (ej. BIENVENIDA10)") },
                                                 leadingIcon = {
                                                     Icon(Icons.Outlined.LocalOffer, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 },
+                                                trailingIcon = {
+                                                    if (codeInput.isNotEmpty()) {
+                                                        IconButton(onClick = {
+                                                            codeInput = ""
+                                                            onDismissCouponFeedback()
+                                                        }) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Close,
+                                                                contentDescription = "Limpiar código"
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                isError = couponFeedback?.isError == true,
+                                                keyboardOptions = KeyboardOptions(
+                                                    capitalization = KeyboardCapitalization.Characters,
+                                                    imeAction = ImeAction.Done
+                                                ),
+                                                keyboardActions = KeyboardActions(
+                                                    onDone = {
+                                                        if (codeInput.isNotBlank()) {
+                                                            onApplyCode(codeInput)
+                                                        }
+                                                    }
+                                                ),
                                                 singleLine = true,
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .testTag("discount_code_input")
                                             )
-                                            OutlinedButton(
-                                                onClick = {
-                                                    onApplyCode(codeInput)
-                                                    codeInput = ""
-                                                },
+                                            Button(
+                                                onClick = { onApplyCode(codeInput) },
+                                                enabled = codeInput.isNotBlank(),
                                                 shape = RoundedCornerShape(12.dp),
                                                 modifier = Modifier
                                                     .height(54.dp)
                                                     .testTag("apply_discount_button")
                                             ) {
                                                 Text("Aplicar")
+                                            }
+                                        }
+
+                                        AnimatedVisibility(visible = couponFeedback?.isError == true) {
+                                            val errMsg = couponFeedback?.message.orEmpty()
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("coupon_error_banner")
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.ErrorOutline,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.error,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                    Text(
+                                                        text = errMsg,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -553,6 +634,21 @@ fun CartBottomSheet(
                                                         fontWeight = FontWeight.Bold,
                                                         color = if (summary.discountMinUnmet) ext.warning else ext.success
                                                     )
+                                                    if (!summary.discountMinUnmet && summary.discountAmount > 0L) {
+                                                        Surface(
+                                                            shape = RoundedCornerShape(99.dp),
+                                                            color = ext.success.copy(alpha = 0.14f)
+                                                        ) {
+                                                            Text(
+                                                                text = "-${formatCop(summary.discountAmount)}",
+                                                                fontFamily = JetBrainsMonoFamily,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = ext.success,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                                 if (summary.discountMinUnmet) {
                                                     Text(
@@ -737,11 +833,13 @@ internal fun QuantityStepper(
             IconButton(onClick = onDecrement, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Filled.Remove, contentDescription = "Disminuir cantidad", modifier = Modifier.size(16.dp))
             }
-            AnimatedContent(targetState = quantity, label = "qty_anim") { q ->
+            AnimatedNumericRollover(
+                value = quantity.toString(),
+                modifier = Modifier.padding(horizontal = 4.dp)
+            ) { q ->
                 Text(
-                    text = q.toString(),
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+                    text = q,
+                    style = MaterialTheme.typography.titleSmall
                 )
             }
             IconButton(onClick = onIncrement, modifier = Modifier.size(32.dp)) {
@@ -767,12 +865,14 @@ private fun SummaryRow(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = if (highlight) ext.success else MaterialTheme.colorScheme.onSurface
-        )
+        AnimatedNumericRollover(value = value) { animatedVal ->
+            Text(
+                text = animatedVal,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (highlight) ext.success else MaterialTheme.colorScheme.onSurface
+            )
+        }
     }
 }
 
@@ -845,9 +945,9 @@ fun CheckoutBottomSheet(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (errorMsg != null) {
+            AnimatedVisibility(visible = errorMsg != null) {
                 Text(
-                    text = errorMsg!!,
+                    text = errorMsg.orEmpty(),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -955,6 +1055,17 @@ fun OrderConfirmationDialog(
     val clipboard = LocalClipboardManager.current
     val ext = LocalTendenciaColors.current
 
+    var iconPopped by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { iconPopped = true }
+    val checkScale by animateFloatAsState(
+        targetValue = if (iconPopped) 1f else 0.5f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "order_confirm_icon_scale"
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -962,7 +1073,12 @@ fun OrderConfirmationDialog(
                 imageVector = Icons.Filled.CheckCircle,
                 contentDescription = null,
                 tint = ext.success,
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier
+                    .size(44.dp)
+                    .graphicsLayer {
+                        scaleX = checkScale
+                        scaleY = checkScale
+                    }
             )
         },
         title = {

@@ -15,6 +15,22 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isBootstrappedAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'tkplayers151@gmail.com';
+    }
+
+    function isStorefrontOwner(storeId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/storefront/$(storeId)) &&
+             get(/databases/$(database)/documents/storefront/$(storeId)).data.ownerId == request.auth.uid;
+    }
+
+    function isStorefrontAdmin(storeId) {
+      return isBootstrappedAdmin() || isStorefrontOwner(storeId);
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -47,6 +63,21 @@ service cloud.firestore {
              data.adminPin is string && data.adminPin.size() >= 4 && data.adminPin.size() <= 12;
     }
 
+    function isValidPublicStoreConfig(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.whatsapp is string && data.whatsapp.size() >= 5 && data.whatsapp.size() <= 25 &&
+             data.promo is string && data.promo.size() <= 180 &&
+             data.envios is string && data.envios.size() <= 300 &&
+             data.pagos is string && data.pagos.size() <= 300 &&
+             data.cambios is string && data.cambios.size() <= 300 &&
+             data.freeShipOver is int && data.freeShipOver >= 0 &&
+             data.shipFlat is int && data.shipFlat >= 0 &&
+             data.lowStock is int && data.lowStock >= 0 &&
+             data.instagram is string && data.instagram.size() <= 60 &&
+             data.tiktok is string && data.tiktok.size() <= 60;
+    }
+
     function isValidProduct(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
@@ -55,7 +86,20 @@ service cloud.firestore {
              data.price is int && data.price >= 0 &&
              data.cost is int && data.cost >= 0 &&
              data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
-             (!('imageUri' in data) || (data.imageUri is string && data.imageUri.size() <= 2000)) &&
+             (!('imageUri' in data) || (data.imageUri is string && data.imageUri.size() <= 250000)) &&
+             (!('drawableKey' in data) || (data.drawableKey is string && data.drawableKey.size() <= 60)) &&
+             (!('stock' in data) || (data.stock is int && data.stock >= 0)) &&
+             (!('oldPrice' in data) || (data.oldPrice is int && data.oldPrice >= 0));
+    }
+
+    function isValidPublicProduct(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.description is string && data.description.size() <= 500 &&
+             data.price is int && data.price >= 0 &&
+             data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
+             (!('imageUri' in data) || (data.imageUri is string && data.imageUri.size() <= 250000)) &&
              (!('drawableKey' in data) || (data.drawableKey is string && data.drawableKey.size() <= 60)) &&
              (!('stock' in data) || (data.stock is int && data.stock >= 0)) &&
              (!('oldPrice' in data) || (data.oldPrice is int && data.oldPrice >= 0));
@@ -111,6 +155,119 @@ service cloud.firestore {
              data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128 &&
              data.quantity is int && data.quantity >= 1 && data.quantity <= 999;
     }
+
+    // =========================================================================
+    // Public Storefront Projection (Readable by all devices, Admin-write only)
+    // =========================================================================
+
+    match /storefront/{storeId} {
+      allow list: if true;
+      allow get: if isValidId(storeId);
+      allow create: if isValidId(storeId) &&
+                       (isBootstrappedAdmin() || (isSignedIn() && !exists(/databases/$(database)/documents/storefront/$(storeId)) && incoming().ownerId == request.auth.uid)) &&
+                       incoming().keys().hasAll(['ownerId', 'name', 'whatsapp', 'promo', 'envios', 'pagos', 'cambios', 'freeShipOver', 'shipFlat', 'lowStock', 'instagram', 'tiktok', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'name', 'whatsapp', 'promo', 'envios', 'pagos', 'cambios', 'freeShipOver', 'shipFlat', 'lowStock', 'instagram', 'tiktok', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidPublicStoreConfig(incoming());
+      allow update: if isValidId(storeId) &&
+                       isStorefrontAdmin(storeId) &&
+                       isValidPublicStoreConfig(incoming()) &&
+                       incoming().ownerId == existing().ownerId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'whatsapp', 'promo', 'envios', 'pagos', 'cambios', 'freeShipOver', 'shipFlat', 'lowStock', 'instagram', 'tiktok', 'updatedAt']);
+      allow delete: if isValidId(storeId) && isStorefrontAdmin(storeId);
+    }
+
+    match /storefront/{storeId}/products/{productId} {
+      allow list: if true;
+      allow get: if isValidId(productId);
+      allow create: if isValidId(storeId) &&
+                       isValidId(productId) &&
+                       isStorefrontAdmin(storeId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'category', 'description', 'price', 'emoji', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'category', 'description', 'price', 'emoji', 'imageUri', 'drawableKey', 'stock', 'oldPrice', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidPublicProduct(incoming());
+      allow update: if isValidId(storeId) &&
+                       isValidId(productId) &&
+                       isValidPublicProduct(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         (isStorefrontAdmin(storeId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'price', 'emoji', 'imageUri', 'drawableKey', 'stock', 'oldPrice', 'updatedAt'])) ||
+                         (isSignedIn() &&
+                          'stock' in existing() &&
+                          existing().stock is int &&
+                          'stock' in incoming() &&
+                          incoming().stock is int &&
+                          incoming().stock >= 0 &&
+                          incoming().stock <= existing().stock &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt']))
+                       );
+      allow delete: if isValidId(storeId) && isValidId(productId) && isStorefrontAdmin(storeId);
+    }
+
+    match /storefront/{storeId}/discounts/{discountId} {
+      allow list: if true;
+      allow get: if isValidId(discountId);
+      allow create: if isValidId(storeId) &&
+                       isValidId(discountId) &&
+                       isStorefrontAdmin(storeId) &&
+                       incoming().keys().hasAll(['userId', 'code', 'discountType', 'value', 'minAmount', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'code', 'discountType', 'value', 'minAmount', 'active', 'description', 'expiresAt', 'usageLimit', 'usedCount', 'showInCart', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidDiscount(incoming());
+      allow update: if isValidId(storeId) &&
+                       isValidId(discountId) &&
+                       isValidDiscount(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         (isStorefrontAdmin(storeId) &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['code', 'discountType', 'value', 'minAmount', 'active', 'description', 'expiresAt', 'usageLimit', 'usedCount', 'showInCart', 'updatedAt'])) ||
+                         (isSignedIn() &&
+                          incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt']) &&
+                          incoming().usedCount == (('usedCount' in existing() ? existing().usedCount : 0) + 1))
+                       );
+      allow delete: if isValidId(storeId) && isValidId(discountId) && isStorefrontAdmin(storeId);
+    }
+
+    match /storefront/{storeId}/reviews/{reviewId} {
+      allow list: if true;
+      allow get: if isValidId(reviewId);
+      allow create: if isValidId(storeId) &&
+                       isValidId(reviewId) &&
+                       isSignedIn() &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'productId', 'authorName', 'rating', 'comment', 'date', 'verifiedPurchase', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'productId', 'authorName', 'rating', 'comment', 'date', 'verifiedPurchase', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       isValidReview(incoming());
+      allow update: if isValidId(storeId) &&
+                       isValidId(reviewId) &&
+                       (isStorefrontAdmin(storeId) || isOwner(existing().userId)) &&
+                       isValidReview(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().productId == existing().productId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorName', 'rating', 'comment', 'date', 'verifiedPurchase', 'updatedAt']);
+      allow delete: if isValidId(storeId) &&
+                       isValidId(reviewId) &&
+                       (isStorefrontAdmin(storeId) || isOwner(existing().userId));
+    }
+
+    // =========================================================================
+    // Private Merchant Workspace (Strictly scoped to owner userId)
+    // =========================================================================
 
     match /users/{userId}/storeConfig/{configId} {
       allow list: if isOwner(userId);

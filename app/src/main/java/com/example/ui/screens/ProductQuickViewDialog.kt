@@ -2,7 +2,9 @@ package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -56,6 +58,7 @@ import androidx.compose.material3.OutlinedIconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -134,6 +137,21 @@ fun ProductQuickViewDialog(
                 .padding(horizontal = 12.dp, vertical = 20.dp),
             contentAlignment = Alignment.Center
         ) {
+            var dialogEntered by remember { mutableStateOf(false) }
+            LaunchedEffect(Unit) { dialogEntered = true }
+            val dialogScale by animateFloatAsState(
+                targetValue = if (dialogEntered) 1f else 0.94f,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "quick_view_enter_scale"
+            )
+            val dialogAlpha by animateFloatAsState(
+                targetValue = if (dialogEntered) 1f else 0f,
+                animationSpec = tween(220, easing = FastOutSlowInEasing),
+                label = "quick_view_enter_alpha"
+            )
             Surface(
                 shape = RoundedCornerShape(26.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -144,6 +162,11 @@ fun ProductQuickViewDialog(
                     .fillMaxWidth()
                     .widthIn(max = 580.dp)
                     .heightIn(max = 780.dp)
+                    .graphicsLayer {
+                        scaleX = dialogScale
+                        scaleY = dialogScale
+                        alpha = dialogAlpha
+                    }
                     .testTag("product_quick_view_dialog")
             ) {
                 AnimatedContent(
@@ -513,14 +536,20 @@ fun ProductQuickViewDialog(
                                             style = MaterialTheme.typography.labelLarge,
                                             fontWeight = FontWeight.Bold
                                         )
-                                        Text(
-                                            text = if (linkCopied) "¡Enlace copiado!" else shareUrl.removePrefix("https://"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (linkCopied) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.widthIn(max = 180.dp)
-                                        )
+                                        AnimatedContent(
+                                            targetState = linkCopied,
+                                            transitionSpec = { fadeIn(tween(160)).togetherWith(fadeOut(tween(120))) },
+                                            label = "share_link_copied_anim"
+                                        ) { copied ->
+                                            Text(
+                                                text = if (copied) "¡Enlace copiado!" else shareUrl.removePrefix("https://"),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (copied) ext.success else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.widthIn(max = 180.dp)
+                                            )
+                                        }
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),

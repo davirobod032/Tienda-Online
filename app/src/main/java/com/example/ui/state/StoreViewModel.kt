@@ -63,6 +63,11 @@ data class CartSummary(
     val total: Long = 0L
 )
 
+data class CouponFeedback(
+    val message: String,
+    val isError: Boolean
+)
+
 class StoreViewModel(
     private val prefs: LocalPrefsRepository
 ) : ViewModel() {
@@ -104,6 +109,9 @@ class StoreViewModel(
 
     private val _appliedCode = MutableStateFlow<String?>(null)
     val appliedCode: StateFlow<String?> = _appliedCode.asStateFlow()
+
+    private val _couponFeedback = MutableStateFlow<CouponFeedback?>(null)
+    val couponFeedback: StateFlow<CouponFeedback?> = _couponFeedback.asStateFlow()
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages = _messages.asSharedFlow()
@@ -314,7 +322,8 @@ class StoreViewModel(
         }
     ) { list, cat, q, favSet, filterOpts ->
         val (favOnly, offerOnly, sort, ratings) = filterOpts
-        val tokens = normalizeSearchText(q).split(Regex("\\s+")).filter { it.isNotBlank() }
+        val normalizedQuery = normalizeSearchText(q.trim())
+        val tokens = normalizedQuery.split(Regex("\\s+")).filter { it.isNotBlank() }
         val effectiveCat = if (cat == "Todos" || list.any { it.category == cat }) cat else "Todos"
         val matched = list.filter { p ->
             val catOk = effectiveCat == "Todos" || p.category == effectiveCat
@@ -324,7 +333,11 @@ class StoreViewModel(
             catOk && searchOk && favOk && offerOk
         }
         when (sort) {
-            ProductSortOrder.FEATURED -> matched
+            ProductSortOrder.FEATURED -> if (tokens.isEmpty()) {
+                matched
+            } else {
+                matched.sortedByDescending { searchRelevanceScore(it, normalizedQuery, tokens) }
+            }
             ProductSortOrder.TOP_RATED -> matched.sortedWith(
                 compareByDescending<Product> { ratings[it.id]?.averageRating ?: 0f }
                     .thenByDescending { ratings[it.id]?.reviewCount ?: 0 }
@@ -344,6 +357,24 @@ class StoreViewModel(
     private fun matchesSearchTokens(product: Product, tokens: List<String>): Boolean {
         val haystack = normalizeSearchText("${product.name} ${product.description} ${product.category}")
         return tokens.all { token -> haystack.contains(token) }
+    }
+
+    private fun searchRelevanceScore(
+        product: Product,
+        normalizedQuery: String,
+        tokens: List<String>
+    ): Int {
+        if (tokens.isEmpty()) return 0
+        val normName = normalizeSearchText(product.name)
+        val normDesc = normalizeSearchText(product.description)
+        return when {
+            normalizedQuery.isNotBlank() && normName.startsWith(normalizedQuery) -> 5
+            normalizedQuery.isNotBlank() && normName.contains(normalizedQuery) -> 4
+            tokens.all { normName.contains(it) } -> 3
+            normalizedQuery.isNotBlank() && normDesc.contains(normalizedQuery) -> 2
+            tokens.all { normDesc.contains(it) } -> 1
+            else -> 0
+        }
     }
 
     val cartSummary: StateFlow<CartSummary> = combine(
@@ -427,6 +458,12 @@ class StoreViewModel(
         if (reviews != null) _cloudReviews.value = reviews
         if (sales != null) _liveSales.value = sales
         if (cloudCart != null) _cloudCart.value = cloudCart
+    }
+
+    fun clearUserSessionState() {
+        _liveSales.value = null
+        _cloudCart.value = null
+        notifiedOrderTransitions.clear()
     }
 
     fun resetToDefaultSeed() {
@@ -547,44 +584,63 @@ class StoreViewModel(
         viewModelScope.launch { prefs.saveCart(currentMap) }
     }
 
+    fun clearCouponFeedback() {
+        _couponFeedback.value = null
+    }
+
     fun applyDiscountCode(rawCode: String) {
         val normalized = rawCode.trim().uppercase().replace(" ", "")
         if (normalized.isBlank()) {
-            _messages.tryEmit("Ingresa un código de descuento")
+            val msg = "Ingresa un código de descuento"
+            _couponFeedback.value = CouponFeedback(msg, isError = true)
+            _messages.tryEmit(msg)
             return
         }
         val match = _discounts.value.firstOrNull {
             it.code.equals(normalized, ignoreCase = true)
         }
         if (match == null) {
-            _messages.tryEmit("Cupón \"$normalized\" no encontrado")
+            val msg = "Cupón \"$normalized\" no encontrado"
+            _couponFeedback.value = CouponFeedback(msg, isError = true)
+            _messages.tryEmit(msg)
             return
         }
         if (!match.active) {
-            _messages.tryEmit("El cupón ${match.code} está pausado")
+            val msg = "El cupón ${match.code} está pausado"
+            _couponFeedback.value = CouponFeedback(msg, isError = true)
+            _messages.tryEmit(msg)
             return
         }
         val today = todayIsoDate()
         if (match.checkExpired(today)) {
-            _messages.tryEmit("El cupón ${match.code} expiró el ${match.expiresAt}")
+            val msg = "El cupón ${match.code} expiró el ${match.expiresAt}"
+            _couponFeedback.value = CouponFeedback(msg, isError = true)
+            _messages.tryEmit(msg)
             return
         }
         if (match.checkUsageExhausted()) {
-            _messages.tryEmit("El cupón ${match.code} agotó su límite de usos")
+            val msg = "El cupón ${match.code} agotó su límite de usos"
+            _couponFeedback.value = CouponFeedback(msg, isError = true)
+            _messages.tryEmit(msg)
             return
         }
         val sub = cartSummary.value.subtotal
         if (sub < match.minAmount) {
             val missing = (match.minAmount - sub).coerceAtLeast(0L)
-            _messages.tryEmit("Te faltan ${formatCop(missing)} para usar ${match.code} (mín. ${formatCop(match.minAmount)})")
+            val msg = "Te faltan ${formatCop(missing)} para usar ${match.code} (mín. ${formatCop(match.minAmount)})"
+            _couponFeedback.value = CouponFeedback(msg, isError = true)
+            _messages.tryEmit(msg)
             return
         }
         _appliedCode.value = match.code
-        _messages.tryEmit("Cupón ${match.code} aplicado ✓")
+        val successMsg = "Cupón ${match.code} aplicado ✓"
+        _couponFeedback.value = CouponFeedback(successMsg, isError = false)
+        _messages.tryEmit(successMsg)
     }
 
     fun clearDiscountCode() {
         _appliedCode.value = null
+        _couponFeedback.value = null
     }
 
     fun completeOrder(order: LastOrder) {
@@ -593,6 +649,7 @@ class StoreViewModel(
             prefs.saveLastOrder(order)
             prefs.saveCart(emptyMap())
             _appliedCode.value = null
+            _couponFeedback.value = null
         }
     }
 

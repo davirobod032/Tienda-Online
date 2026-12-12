@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -92,6 +93,9 @@ import com.example.data.model.LastOrder
 import com.example.data.model.OrderStatusAlert
 import com.example.data.model.SaleStatus
 import com.example.data.model.StoreConfig
+import com.example.ui.components.AnimatedLiveDot
+import com.example.ui.components.AnimatedNumericRollover
+import com.example.ui.components.ShopifyStaggeredEntrance
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalTendenciaColors
 import com.example.util.formatCop
@@ -417,20 +421,31 @@ fun CustomerOrdersScreen(
                     }
                 }
             } else {
-                items(
+                itemsIndexed(
                     items = filteredOrders,
-                    key = { it.code }
-                ) { order ->
+                    key = { _, order -> order.code }
+                ) { index, order ->
                     val shouldExpand = filteredOrders.firstOrNull()?.code == order.code ||
                         normalizedQuery == order.code.uppercase()
-                    OrderHistoryCard(
-                        order = order,
-                        storeConfig = storeConfig,
-                        initiallyExpanded = shouldExpand,
-                        onCopyToast = onCopyToast,
-                        onReorder = onReorder,
-                        modifier = Modifier.animateItem()
-                    )
+                    ShopifyStaggeredEntrance(
+                        index = index,
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = tween(220),
+                            placementSpec = spring(
+                                dampingRatio = 0.84f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            fadeOutSpec = tween(160)
+                        )
+                    ) {
+                        OrderHistoryCard(
+                            order = order,
+                            storeConfig = storeConfig,
+                            initiallyExpanded = shouldExpand,
+                            onCopyToast = onCopyToast,
+                            onReorder = onReorder
+                        )
+                    }
                 }
             }
 
@@ -546,12 +561,14 @@ private fun OrderStatPill(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.ExtraBold,
-                color = accent
-            )
+            AnimatedNumericRollover(value = value) { animatedVal ->
+                Text(
+                    text = animatedVal,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = accent
+                )
+            }
         }
     }
 }
@@ -642,13 +659,11 @@ private fun OrderHistoryCard(
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CloudDone,
-                                    contentDescription = null,
-                                    tint = ext.success,
-                                    modifier = Modifier.size(12.dp)
+                                AnimatedLiveDot(
+                                    color = ext.success,
+                                    size = 7.dp
                                 )
                                 Text(
                                     text = "En vivo",
